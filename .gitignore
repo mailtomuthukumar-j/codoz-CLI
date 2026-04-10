@@ -1,0 +1,11 @@
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+logs/
+db/
+output/
+.env
+*.db
+.pytest_cache/
