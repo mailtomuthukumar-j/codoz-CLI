@@ -14,6 +14,11 @@ import { dirname } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+// DEBUG: Log startup
+console.log('[DEBUG] CODOZ CLI v2.0.0 starting at', new Date().toISOString());
+console.log('[DEBUG] Working directory:', process.cwd());
+console.log('[DEBUG] CLI directory:', __dirname);
+
 const program = new Command();
 
 program
@@ -70,17 +75,23 @@ async function installCommand() {
         name: 'domains',
         message: 'Enter domain(s) — comma-separated for multi-domain:',
         validate: (input) => {
-          if (!input || input.trim().length === 0) {
+          const strInput = String(input || '');
+          if (!strInput || strInput.trim().length === 0) {
             return 'Please enter at least one domain';
           }
-          const domains = input.split(',').map(d => d.trim()).filter(d => d);
+          const domains = strInput.split(',').map(d => String(d).trim()).filter(d => d);
           if (domains.length === 0) {
             return 'Please enter at least one valid domain';
           }
+          console.log('[DEBUG] validate input type:', typeof input, '| value:', input);
           return true;
         },
         filter: (input) => {
-          return input.split(',').map(d => d.trim()).filter(d => d);
+          const strInput = String(input || '');
+          const domains = strInput.split(',').map(d => String(d).trim()).filter(d => d);
+          console.log('[DEBUG] filter input type:', typeof input, '| raw input:', input);
+          console.log('[DEBUG] filter output:', JSON.stringify(domains));
+          return domains;
         }
       },
       {
@@ -135,8 +146,12 @@ async function installCommand() {
       }
     ]);
 
+    console.log('[DEBUG] answers.domains type:', typeof answers.domains);
+    console.log('[DEBUG] answers.domains value:', answers.domains);
+    console.log('[DEBUG] Array.isArray(answers.domains):', Array.isArray(answers.domains));
+
     const config = {
-      domains: Array.isArray(answers.domains) ? answers.domains : [answers.domains],
+      domains: Array.isArray(answers.domains) ? answers.domains : [String(answers.domains)],
       format: answers.format,
       size: answers.size,
       includeSources: answers.includeSources,
@@ -146,6 +161,8 @@ async function installCommand() {
       jobId: uuidv4(),
       createdAt: new Date().toISOString()
     };
+
+    console.log('[DEBUG] config.domains:', JSON.stringify(config.domains));
 
     const configPath = join(process.cwd(), 'config.json');
     
@@ -436,4 +453,9 @@ function getStatusColor(status, text) {
   return (colors[status] || chalk.white)(text);
 }
 
-program.parse();
+try {
+  program.parse(process.argv);
+} catch (error) {
+  console.error(chalk.red(`Error: ${error.message}`));
+  process.exit(1);
+}
