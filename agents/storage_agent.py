@@ -76,6 +76,9 @@ class StorageAgent(BaseAgent):
         refined_domain = intent.get("refined_domain", f"{primary_domain}_{subdomain}")
         formats = config.get("formats", ["json"])
         intent_str = intent.get("intent", refined_domain)
+        
+        self.log_step(f"Config formats received: {formats}")
+        self.log_step(f"Storing as ML training data in: {', '.join(formats)}")
 
         self.base_dir.mkdir(parents=True, exist_ok=True)
 

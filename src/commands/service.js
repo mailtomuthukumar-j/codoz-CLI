@@ -184,10 +184,16 @@ async function installCommand(rootDir) {
       console.log('');
       logSuccess('Dataset generated successfully');
       console.log('');
+      
+      const outputFormats = config.formats;
       console.log('  Location:');
       for (const domain of domains) {
-        console.log(chalk.gray(`    • dataset/${domain}.json`));
+        for (const fmt of outputFormats) {
+          console.log(chalk.gray(`    • dataset/${domain}.${fmt}`));
+        }
       }
+      console.log('');
+      logInfo(`Output formats: ${outputFormats.join(', ')}`);
       console.log('');
     } else {
       console.log('');
