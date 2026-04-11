@@ -48,6 +48,7 @@ from agents.validator_agent import ValidatorAgent
 from agents.content_filter_agent import ContentFilterAgent
 from agents.quality_scorer_agent import QualityScorerAgent
 from agents.correction_agent import CorrectionAgent
+from agents.training_formatter_agent import TrainingFormatterAgent
 from agents.storage_agent import StorageAgent
 
 

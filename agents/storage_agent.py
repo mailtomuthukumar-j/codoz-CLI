@@ -1,25 +1,23 @@
 """
-Storage Agent — Scalable dataset storage system.
+Storage Agent — Scalable dataset storage for ML training.
+
+CODOZ generates TRAINING DATA ONLY:
+- Machine Learning models
+- LLM fine-tuning
+- RAG systems
+- AI agents
 
 STORAGE DECISION ENGINE:
 - IF size <= 1000 → single JSON file (dataset/<domain>.json)
 - IF size > 1000 AND <= 50000 → multi JSON files (dataset/<domain>/part_N.json)
 - IF size > 50000 → Database + Vector Store (storage/ directory)
 
-Each record follows production schema:
+Training record format:
 {
-  "id": "...",
-  "domain": "...",
-  "subdomain": "...",
-  "intent": "...",
-  "type": "...",
-  "title": "...",
-  "content": "...",
-  "keywords": [...],
-  "source": "...",
-  "language": "en",
-  "quality_score": 0-100,
-  "clean": true
+  "meta": { "id", "dataset_id", "user_id", "timestamp", "source" },
+  "instruction": "Training prompt...",
+  "context": { domain, subdomain, intent, type, quality_score },
+  "response": { content, facts, concepts }
 }
 """
 
@@ -30,6 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .base_agent import BaseAgent
+from .training_formatter_agent import TrainingFormatterAgent
 
 
 class StorageAgent(BaseAgent):
@@ -56,55 +55,50 @@ class StorageAgent(BaseAgent):
 
     def store(self, records: List[dict], config: dict, domain: str, job_id: str) -> dict:
         self.emit("agent:started", {"agent": "storage", "domain": domain})
-        self.log_step(f"Storing {len(records)} records...")
+        self.log_step(f"Storing {len(records)} records as ML training data...")
 
         intent = config.get("intent", {})
         primary_domain = intent.get("primary_domain", domain)
         subdomain = intent.get("sub_domain", "general")
         refined_domain = intent.get("refined_domain", f"{primary_domain}_{subdomain}")
 
-        record_count = len(records)
-        
-        if record_count <= self.SMALL_SCALE_THRESHOLD:
-            return self._store_single_file(records, primary_domain, subdomain, refined_domain, intent, job_id)
-        elif record_count <= self.MEDIUM_SCALE_THRESHOLD:
-            return self._store_multi_file(records, primary_domain, subdomain, refined_domain, intent, job_id)
-        else:
-            return self._store_large_scale(records, primary_domain, subdomain, refined_domain, intent, job_id)
+        formatter = TrainingFormatterAgent("formatter", primary_domain, job_id, self.memory, self.registry, self.bus)
+        training_result = formatter.format(records, config, intent)
 
-    def _store_single_file(self, records: List[dict], primary_domain: str, subdomain: str, 
-                           refined_domain: str, intent: dict, job_id: str) -> dict:
-        """Small scale (≤1000): Single JSON file"""
+        training_records = training_result["training_records"]
+        dataset_id = training_result["dataset_id"]
+
+        record_count = len(training_records)
+
+        if record_count <= self.SMALL_SCALE_THRESHOLD:
+            return self._store_single_file(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
+        elif record_count <= self.MEDIUM_SCALE_THRESHOLD:
+            return self._store_multi_file(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
+        else:
+            return self._store_large_scale(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
+
+    def _store_single_file(self, records: List[dict], primary_domain: str, subdomain: str,
+                           refined_domain: str, intent: dict, job_id: str, dataset_id: str) -> dict:
+        """Small scale (≤1000): Single JSON file - ML training format"""
         self.stats["storage_mode"] = "single_file"
-        self.log_step("Storage mode: SINGLE FILE (small scale)")
+        self.log_step("Storage mode: SINGLE FILE (ML training)")
 
         output_path = self.base_dir / f"{refined_domain}.json"
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
-        normalized_records = [self._normalize_record(r, primary_domain, subdomain, intent) for r in records]
-
-        existing = []
-        if output_path.exists():
-            try:
-                existing = json.loads(output_path.read_text(encoding="utf-8"))
-                existing_ids = {rec.get("id") for rec in existing if rec.get("id")}
-                normalized_records = [r for r in normalized_records if r.get("id") not in existing_ids]
-            except json.JSONDecodeError:
-                pass
-
-        all_records = existing + normalized_records
+        all_records = records
 
         output_path.write_text(
             json.dumps(all_records, indent=2, ensure_ascii=False),
             encoding="utf-8"
         )
 
-        avg_quality = sum(r.get("quality_score", 0) for r in all_records) / max(len(all_records), 1)
+        avg_quality = sum(r.get("context", {}).get("quality_score", 0) for r in all_records) / max(len(all_records), 1)
 
         self.stats["files_written"] = 1
         self.stats["records_stored"] = len(all_records)
 
-        self.log_step(f"Stored: {output_path} ({len(all_records)} records)")
+        self.log_step(f"Stored: {output_path} ({len(all_records)} training records)")
 
         return {
             "output_path": str(output_path),
@@ -112,14 +106,16 @@ class StorageAgent(BaseAgent):
             "avg_quality": round(avg_quality, 1),
             "domain": primary_domain,
             "subdomain": subdomain,
-            "storage_mode": "single_file"
+            "dataset_id": dataset_id,
+            "storage_mode": "single_file",
+            "training_format": True
         }
 
     def _store_multi_file(self, records: List[dict], primary_domain: str, subdomain: str,
-                          refined_domain: str, intent: dict, job_id: str) -> dict:
-        """Medium scale (1001-50000): Multi JSON files"""
+                          refined_domain: str, intent: dict, job_id: str, dataset_id: str) -> dict:
+        """Medium scale (1001-50000): Multi JSON files - ML training"""
         self.stats["storage_mode"] = "multi_file"
-        self.log_step("Storage mode: MULTI FILE (medium scale)")
+        self.log_step("Storage mode: MULTI FILE (ML training)")
 
         domain_folder = self.base_dir / refined_domain
         domain_folder.mkdir(parents=True, exist_ok=True)
@@ -132,16 +128,14 @@ class StorageAgent(BaseAgent):
 
         for idx, chunk in enumerate(chunks, 1):
             part_path = domain_folder / f"part_{idx}.json"
-            
-            normalized_chunk = [self._normalize_record(r, primary_domain, subdomain, intent) for r in chunk]
-            
+
             part_path.write_text(
-                json.dumps(normalized_chunk, indent=2, ensure_ascii=False),
+                json.dumps(chunk, indent=2, ensure_ascii=False),
                 encoding="utf-8"
             )
-            
+
             part_paths.append(str(part_path))
-            all_record_count += len(normalized_chunk)
+            all_record_count += len(chunk)
 
         meta_path = domain_folder / "meta.json"
         metadata = {
@@ -177,10 +171,10 @@ class StorageAgent(BaseAgent):
         }
 
     def _store_large_scale(self, records: List[dict], primary_domain: str, subdomain: str,
-                           refined_domain: str, intent: dict, job_id: str) -> dict:
-        """Large scale (>50000): Database + Vector Store"""
+                           refined_domain: str, intent: dict, job_id: str, dataset_id: str) -> dict:
+        """Large scale (>50000): Database + Vector Store - ML training"""
         self.stats["storage_mode"] = "db_vector"
-        self.log_step("Storage mode: DB + VECTOR STORE (large scale)")
+        self.log_step("Storage mode: DB + VECTOR STORE (ML training)")
 
         storage_dir = Path.cwd() / "storage"
         db_dir = storage_dir / "database"
@@ -190,11 +184,9 @@ class StorageAgent(BaseAgent):
         for d in [storage_dir, db_dir, vector_dir, meta_dir]:
             d.mkdir(parents=True, exist_ok=True)
 
-        normalized_records = [self._normalize_record(r, primary_domain, subdomain, intent) for r in records]
-
         db_path = db_dir / f"{refined_domain}_{job_id}.json"
         db_path.write_text(
-            json.dumps(normalized_records, indent=2, ensure_ascii=False),
+            json.dumps(records, indent=2, ensure_ascii=False),
             encoding="utf-8"
         )
 
@@ -202,9 +194,10 @@ class StorageAgent(BaseAgent):
             "domain": primary_domain,
             "subdomain": subdomain,
             "refined_domain": refined_domain,
+            "dataset_id": dataset_id,
             "generated_at": datetime.utcnow().isoformat() + "Z",
             "job_id": job_id,
-            "total_records": len(normalized_records),
+            "total_records": len(records),
             "storage_mode": "db_vector",
             "db_path": str(db_path),
             "vector_store_path": str(vector_dir),
@@ -216,17 +209,17 @@ class StorageAgent(BaseAgent):
         meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
 
         self.stats["files_written"] = 1
-        self.stats["records_stored"] = len(normalized_records)
+        self.stats["records_stored"] = len(records)
         self.stats["metadata_created"] = 1
 
-        self.log_step(f"Large dataset: {len(normalized_records)} records stored to {db_dir}")
+        self.log_step(f"Large dataset: {len(records)} training records stored to {db_dir}")
 
         return {
             "output_path": str(storage_dir),
             "db_path": str(db_path),
             "vector_store_path": str(vector_dir),
             "metadata_path": str(meta_path),
-            "records": len(normalized_records),
+            "records": len(records),
             "domain": primary_domain,
             "subdomain": subdomain,
             "storage_mode": "db_vector"
