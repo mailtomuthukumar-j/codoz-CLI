@@ -255,7 +255,9 @@ class IntentAnalyzerAgent(BaseAgent):
             "intent": intent,
             "user_goal": user_goal,
             "search_terms": search_terms,
-            "confidence": self._calculate_confidence(input_lower, domain, sub_domain)
+            "confidence": self._calculate_confidence(input_lower, domain, sub_domain),
+            "depth_level": self._detect_depth_level(input_lower),
+            "user_type": self._detect_user_type(input_lower),
         }
 
         self.log_step(f"Intent: {domain} > {sub_domain}")
@@ -417,3 +419,46 @@ class IntentAnalyzerAgent(BaseAgent):
             confidence = (domain_score * 30) + (sub_score * 70)
         
         return max(10, min(100, int(confidence * 100)))
+
+    def _detect_depth_level(self, input_lower: str) -> str:
+        clinical_keywords = [
+            "clinical", "diagnosis", "treatment protocol", "guideline",
+            "pathophysiology", "etiology", "prognosis", "evidence-based",
+            "systematic review", "meta-analysis", "research study",
+            "hospital", "icu", "surgery", "prescription"
+        ]
+        
+        intermediate_keywords = [
+            "learn", "understand", "overview", "introduction",
+            "explain", "basic", "how it works", "fundamentals"
+        ]
+        
+        clinical_count = sum(1 for kw in clinical_keywords if kw in input_lower)
+        intermediate_count = sum(1 for kw in intermediate_keywords if kw in input_lower)
+        
+        if clinical_count >= 2 or "research" in input_lower or "study" in input_lower:
+            return "clinical"
+        elif intermediate_count >= 1 or "learn" in input_lower or "basic" in input_lower:
+            return "basic"
+        else:
+            return "intermediate"
+
+    def _detect_user_type(self, input_lower: str) -> str:
+        type_keywords = {
+            "researcher": ["research", "study", "paper", "academic", "journal", "publication"],
+            "patient": ["patient", "my", "i have", "i am experiencing", "symptoms"],
+            "student": ["learn", "study", "course", "class", "homework", "education", "tutorial"],
+            "developer": ["code", "program", "implement", "api", "software", "development", "programming"],
+            "clinician": ["clinical", "treatment", "patient", "diagnosis", "doctor", "physician"],
+        }
+        
+        best_type = "general"
+        best_score = 0
+        
+        for user_type, keywords in type_keywords.items():
+            score = sum(1 for kw in keywords if kw in input_lower)
+            if score > best_score:
+                best_score = score
+                best_type = user_type
+        
+        return best_type

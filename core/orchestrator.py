@@ -46,6 +46,7 @@ from agents.rewriter_agent import RewriterAgent
 from agents.classifier_agent import ClassifierAgent
 from agents.validator_agent import ValidatorAgent
 from agents.content_filter_agent import ContentFilterAgent
+from agents.quality_scorer_agent import QualityScorerAgent
 from agents.storage_agent import StorageAgent
 
 
@@ -148,9 +149,12 @@ class Orchestrator:
         self.queue.update_job(job_id, progress=70, agent_state={"classifier": "completed"})
         
         validated = self._run_validator(classified_data, domain, plan["target_size"])
-        self.queue.update_job(job_id, progress=80, agent_state={"validator": "completed"})
+        self.queue.update_job(job_id, progress=70, agent_state={"validator": "completed"})
         
-        filtered = self._run_content_filter(validated["records"], intent_result)
+        quality_result = self._run_quality_scorer(validated["records"], intent_result)
+        self.queue.update_job(job_id, progress=80, agent_state={"quality_scorer": "completed"})
+        
+        filtered = self._run_content_filter(quality_result["records"], intent_result)
         self.queue.update_job(job_id, progress=90, agent_state={"content_filter": "completed"})
         
         storage_result = self._run_storage(filtered, domain, job_id, intent_result)
@@ -160,16 +164,17 @@ class Orchestrator:
             status="done",
             progress=100,
             result_path=storage_result.get("output_path", ""),
-            quality_score=validated["score"]
+            quality_score=quality_result["avg_quality"]
         )
         
         return {
             "domain": domain,
             "intent": intent_result,
             "records": storage_result.get("records", len(filtered)),
-            "quality_score": validated["score"],
+            "quality_score": quality_result["avg_quality"],
             "output_path": storage_result.get("output_path", ""),
             "sources": len(sources),
+            "quality_summary": quality_result["summary"],
             "filter_stats": storage_result.get("filter_stats", {})
         }
 
@@ -267,13 +272,24 @@ class Orchestrator:
         )
         return agent.run(classified_data, domain, target_size)
 
+    def _run_quality_scorer(self, records: list, intent_result: dict) -> dict:
+        agent = QualityScorerAgent(
+            name="quality_scorer",
+            domain=intent_result.get("primary_domain", ""),
+            job_id=self.job_id,
+            memory=self.memory,
+            registry=self.registry,
+            bus=self.bus
+        )
+        return agent.score(records, intent_result)
+
     def _run_content_filter(self, records: list, intent_result: dict) -> list:
-        filter_agent = ContentFilterAgent(min_quality_score=70)
+        filter_agent = ContentFilterAgent(min_quality_score=55)
         allowed, rejected = filter_agent.filter_batch(records)
         
-        filter_stats = filter_agent.get_stats()
+        filtered = [r for r in allowed if r.get("quality_score", 0) >= 50]
         
-        return allowed
+        return filtered
 
     def _run_storage(self, records: list, domain: str, job_id: str, intent_result: dict) -> dict:
         agent = StorageAgent(
