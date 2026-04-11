@@ -2,8 +2,8 @@ import inquirer from 'inquirer';
 import chalk from 'chalk';
 import ora from 'ora';
 import { readFileSync, existsSync, readdirSync, writeFileSync } from 'fs';
-import { join } from 'path';
-import { spawn } from 'child_process';
+import { join, resolve, isAbsolute } from 'path';
+import { spawn, execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 
 const BANNER = `
@@ -21,6 +21,135 @@ const BANNER = `
 ╚═══════════════════════════════════════════════════════════╝
 `;
 
+/**
+ * Get Python executable command for current platform
+ * @returns {string} 'py' on Windows, 'python3' on Unix
+ */
+function getPythonCommand() {
+  if (process.platform === 'win32') {
+    return 'py';
+  }
+  return 'python3';
+}
+
+/**
+ * Resolve path to absolute, handling spaces and special characters
+ * @param {string} rootDir - Root directory
+ * @param {...string} paths - Path segments to join
+ * @returns {string} Absolute path
+ */
+function resolvePath(rootDir, ...paths) {
+  const joined = join(rootDir, ...paths);
+  return resolve(joined);
+}
+
+/**
+ * Safe spawn wrapper that handles paths with spaces correctly
+ * 
+ * IMPORTANT: Do NOT use shell: true when paths contain spaces!
+ * Node.js will handle argument quoting automatically when using array syntax.
+ * 
+ * @param {string} command - Python command
+ * @param {string[]} args - Arguments array
+ * @param {object} options - Spawn options
+ * @returns {ChildProcess} Child process instance
+ */
+function safeSpawn(command, args, options = {}) {
+  const safeOptions = {
+    cwd: options.cwd || process.cwd(),
+    env: { ...process.env },
+    stdio: options.stdio || ['inherit', 'pipe', 'pipe']
+  };
+
+  console.log(chalk.gray(`[DEBUG] Command: ${command}`));
+  console.log(chalk.gray(`[DEBUG] Args: ${JSON.stringify(args)}`));
+  console.log(chalk.gray(`[DEBUG] CWD: ${safeOptions.cwd}`));
+
+  return spawn(command, args, safeOptions);
+}
+
+/**
+ * Run Python script safely without shell injection risks
+ * 
+ * @param {string} scriptPath - Absolute path to Python script
+ * @param {string[]} scriptArgs - Arguments for the script
+ * @param {string} cwd - Working directory
+ * @returns {Promise<{code: number, stdout: string, stderr: string}>}
+ */
+function runPythonScript(scriptPath, scriptArgs = [], cwd = process.cwd()) {
+  return new Promise((resolve, reject) => {
+    const pythonCmd = getPythonCommand();
+    
+    // Build argument array - each path as separate element
+    const args = [scriptPath, ...scriptArgs];
+    
+    console.log(chalk.gray(`[DEBUG] Python: ${pythonCmd}`));
+    console.log(chalk.gray(`[DEBUG] Script: ${scriptPath}`));
+    console.log(chalk.gray(`[DEBUG] Full args: ${args.join(' ')}`));
+
+    const child = safeSpawn(pythonCmd, args, { cwd });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', (data) => {
+      const text = data.toString();
+      stdout += text;
+      process.stdout.write(text);
+    });
+
+    child.stderr.on('data', (data) => {
+      const text = data.toString();
+      stderr += text;
+      process.stderr.write(chalk.red(text));
+    });
+
+    child.on('close', (code) => {
+      console.log(chalk.gray(`[DEBUG] Process exited with code: ${code}`));
+      resolve({ code, stdout, stderr });
+    });
+
+    child.on('error', (err) => {
+      console.error(chalk.red(`[ERROR] Failed to start Python: ${err.message}`));
+      reject(err);
+    });
+  });
+}
+
+/**
+ * Run Python script synchronously (for quick commands like status check)
+ * Uses execSync with proper escaping
+ */
+function runPythonSync(scriptPath, scriptArgs = [], cwd = process.cwd()) {
+  const pythonCmd = getPythonCommand();
+  
+  // Verify script exists
+  if (!existsSync(scriptPath)) {
+    throw new Error(`Python script not found: ${scriptPath}`);
+  }
+
+  console.log(chalk.gray(`[DEBUG] Sync Python: ${pythonCmd} "${scriptPath}" ${scriptArgs.join(' ')}`));
+
+  try {
+    const result = execSync(
+      [pythonCmd, `"${scriptPath}"`, ...scriptArgs].join(' '),
+      {
+        encoding: 'utf-8',
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 30000
+      }
+    );
+    return { code: 0, stdout: result, stderr: '' };
+  } catch (error) {
+    return {
+      code: error.status || 1,
+      stdout: error.stdout?.toString() || '',
+      stderr: error.stderr?.toString() || error.message
+    };
+  }
+}
+
 function getUserDataDir() {
   const home = process.env.HOME || process.env.USERPROFILE || '.';
   const appData = process.env.APPDATA || process.env.HOME || '';
@@ -34,12 +163,12 @@ function getOutputDir(rootDir) {
   return join(getUserDataDir(), 'output');
 }
 
-function getConfigPath(rootDir) {
-  return join(process.cwd(), 'config.json');
-}
-
 async function installCommand(rootDir) {
   console.log(chalk.cyan(BANNER));
+
+  // Resolve rootDir to absolute path
+  const absoluteRootDir = resolvePath(rootDir);
+  console.log(chalk.gray(`[DEBUG] Root directory: ${absoluteRootDir}`));
 
   const answers = await inquirer.prompt([
     {
@@ -132,8 +261,8 @@ async function installCommand(rootDir) {
   console.log(chalk.cyan(`[CONFIG] Format: ${config.format}`));
   console.log(chalk.cyan(`[CONFIG] Size: ${config.size} records per domain\n`));
 
-  const configPath = getConfigPath(rootDir);
   const configDir = process.cwd();
+  const configPath = resolvePath(configDir, 'config.json');
 
   if (existsSync(configPath)) {
     const { overwrite } = await inquirer.prompt([
@@ -166,7 +295,8 @@ async function installCommand(rootDir) {
     spinner: 'dots'
   }).start();
 
-  const orchestratorPath = join(rootDir, 'core', 'orchestrator.py');
+  // Resolve orchestrator path to absolute
+  const orchestratorPath = resolvePath(absoluteRootDir, 'core', 'orchestrator.py');
   
   if (!existsSync(orchestratorPath)) {
     spinner.fail();
@@ -175,28 +305,17 @@ async function installCommand(rootDir) {
     process.exit(1);
   }
 
-  console.log(chalk.gray(`[DEBUG] Running: py "${orchestratorPath}" --config "${configPath}"`));
+  try {
+    const result = await runPythonScript(
+      orchestratorPath,
+      ['--config', configPath],
+      configDir
+    );
 
-  const child = spawn('py', [orchestratorPath, '--config', configPath], {
-    cwd: configDir,
-    stdio: ['inherit', 'pipe', 'pipe'],
-    shell: true
-  });
-
-  child.stdout.on('data', (data) => {
-    process.stdout.write(data.toString());
-  });
-
-  child.stderr.on('data', (data) => {
-    process.stderr.write(chalk.red(data.toString()));
-  });
-
-  child.on('close', (code) => {
     spinner.stop();
-    
-    const outputDir = getOutputDir(rootDir);
-    
-    if (code === 0) {
+    const outputDir = getOutputDir(absoluteRootDir);
+
+    if (result.code === 0) {
       console.log(chalk.green(`
 ╔═══════════════════════════════════════════════════════════╗
 ║                    PIPELINE COMPLETE                       ║
@@ -215,20 +334,19 @@ async function installCommand(rootDir) {
 ╔═══════════════════════════════════════════════════════════╗
 ║                    PIPELINE FAILED                         ║
 ╠═══════════════════════════════════════════════════════════╣
-║   Exit code: ${code}
+║   Exit code: ${result.code}
 ╚═══════════════════════════════════════════════════════════╝
       `));
     }
-    
-    process.exit(code);
-  });
 
-  child.on('error', (err) => {
+    process.exit(result.code);
+
+  } catch (error) {
     spinner.fail();
-    console.log(chalk.red(`[ERROR] Failed to start Python: ${err.message}`));
+    console.log(chalk.red(`[ERROR] ${error.message}`));
     console.log(chalk.yellow('[TIP] Make sure Python is installed and in PATH.'));
     process.exit(1);
-  });
+  }
 }
 
 async function listCommand(rootDir) {
@@ -300,20 +418,32 @@ async function statusCommand(jobId, rootDir) {
     text: chalk.cyan(`Checking status for ${jobId}...`),
     spinner: 'dots'
   }).start();
-  
-  const jobQueuePath = join(rootDir, 'core', 'job_queue.py');
-  
-  try {
-    const { execSync } = await import('child_process');
-    
-    const result = execSync(
-      `py "${jobQueuePath}" status ${jobId}`,
-      { encoding: 'utf-8', cwd: rootDir }
-    );
-    
+
+  const absoluteRootDir = resolvePath(rootDir);
+  const jobQueuePath = resolvePath(absoluteRootDir, 'core', 'job_queue.py');
+
+  if (!existsSync(jobQueuePath)) {
     spinner.stop();
-    
-    const job = JSON.parse(result);
+    console.log(chalk.red(`[ERROR] job_queue.py not found at: ${jobQueuePath}`));
+    return;
+  }
+
+  try {
+    // Use runPythonSync for quick status checks
+    const result = runPythonSync(
+      jobQueuePath,
+      ['status', jobId],
+      absoluteRootDir
+    );
+
+    spinner.stop();
+
+    if (result.code !== 0) {
+      console.log(chalk.red(`\n[ERROR] Job ${jobId} not found or database error\n`));
+      return;
+    }
+
+    const job = JSON.parse(result.stdout);
     
     console.log(chalk.cyan('\n  Job Status\n'));
     console.log('  ' + '─'.repeat(50));
@@ -394,23 +524,27 @@ async function replayCommand(jobId, rootDir) {
   foundConfig.jobId = uuidv4();
   foundConfig.createdAt = new Date().toISOString();
   
-  const configPath = getConfigPath(rootDir);
+  const absoluteRootDir = resolvePath(rootDir);
+  const configDir = process.cwd();
+  const configPath = resolvePath(configDir, 'config.json');
+  
   writeFileSync(configPath, JSON.stringify(foundConfig, null, 2));
   
   console.log(chalk.green(`\n[INFO] Replaying job with new ID: ${foundConfig.jobId}\n`));
   
-  const orchestratorPath = join(rootDir, 'core', 'orchestrator.py');
-  
-  const child = spawn('py', [orchestratorPath, '--config', configPath], {
-    cwd: process.cwd(),
-    stdio: ['inherit', 'pipe', 'pipe'],
-    shell: true
-  });
-  
-  child.stdout.on('data', (data) => process.stdout.write(data.toString()));
-  child.stderr.on('data', (data) => process.stderr.write(chalk.red(data.toString())));
-  
-  child.on('close', (code) => process.exit(code));
+  const orchestratorPath = resolvePath(absoluteRootDir, 'core', 'orchestrator.py');
+
+  try {
+    const result = await runPythonScript(
+      orchestratorPath,
+      ['--config', configPath],
+      configDir
+    );
+    process.exit(result.code);
+  } catch (error) {
+    console.log(chalk.red(`[ERROR] ${error.message}`));
+    process.exit(1);
+  }
 }
 
 function getStatusColor(status) {
