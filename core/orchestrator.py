@@ -20,6 +20,7 @@ from agents.planner_agent import PlannerAgent
 from agents.discovery_agent import DiscoveryAgent
 from agents.scraper_agent import ScraperAgent
 from agents.cleaner_agent import CleanerAgent
+from agents.rewriter_agent import RewriterAgent
 from agents.classifier_agent import ClassifierAgent
 from agents.validator_agent import ValidatorAgent
 from agents.packager_agent import PackagerAgent
@@ -106,7 +107,9 @@ class Orchestrator:
         if not clean_data:
             raise RuntimeError(f"No clean data for domain: {domain}")
         
-        classified_data = self._run_classifier(clean_data, domain)
+        rewritten_data = self._run_rewriter(clean_data, domain)
+        
+        classified_data = self._run_classifier(rewritten_data, domain)
         validated = self._run_validator(classified_data, domain, plan["target_size"])
         packager_result = self._run_packager(validated, domain, job_id)
         
@@ -174,6 +177,16 @@ class Orchestrator:
     def _run_classifier(self, clean_data: list, domain: str) -> list:
         agent = ClassifierAgent(
             name="classifier", domain=domain,
+            job_id=self.job_id,
+            memory=self.memory,
+            registry=self.registry,
+            bus=self.bus
+        )
+        return agent.run(clean_data, domain)
+
+    def _run_rewriter(self, clean_data: list, domain: str) -> list:
+        agent = RewriterAgent(
+            name="rewriter", domain=domain,
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
