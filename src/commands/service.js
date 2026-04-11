@@ -197,11 +197,10 @@ async function installCommand(rootDir) {
       console.log('  Location: ' + chalk.green(process.cwd() + '/dataset/'));
       
       const existingFiles = [];
-      const fs = require('fs');
       const datasetDir = join(process.cwd(), 'dataset');
       
-      if (fs.existsSync(datasetDir)) {
-        const files = fs.readdirSync(datasetDir);
+      if (existsSync(datasetDir)) {
+        const files = readdirSync(datasetDir);
         for (const file of files) {
           const ext = file.split('.').pop();
           if (outputFormats.includes(ext)) {
