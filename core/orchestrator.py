@@ -1,5 +1,27 @@
 """
-Orchestrator — Intent-aware pipeline for CODOZ v2.0
+Orchestrator — Production-grade intent-aware pipeline for CODOZ v3.0
+
+Pipeline (Phase 3 - 10 agents):
+1. Intent Analyzer Agent → Domain refinement, auto intelligence
+2. Planner Agent → Execution strategy
+3. Discovery Agent → Source finding
+4. Scraper Agent → Data collection
+5. Cleaner Agent → Noise removal
+6. Rewriter Agent → Content structuring
+7. Classifier Agent → Content categorization
+8. Validator Agent → Quality scoring (threshold 70+)
+9. Content Filter Agent → Strict filtering (forums, ads, rejected)
+10. Storage Agent → Nested folder output
+
+Phase 4: Auto Domain Intelligence
+- Hidden intent detection
+- Domain override logic
+- Taxonomy normalization
+
+Phase 6: Production Rules
+- Strict content filtering before save
+- No forums, ads, or community content
+- Only validated, high-quality records
 """
 
 import argparse
@@ -23,10 +45,15 @@ from agents.cleaner_agent import CleanerAgent
 from agents.rewriter_agent import RewriterAgent
 from agents.classifier_agent import ClassifierAgent
 from agents.validator_agent import ValidatorAgent
-from agents.packager_agent import PackagerAgent
+from agents.content_filter_agent import ContentFilterAgent
+from agents.storage_agent import StorageAgent
 
 
 class Orchestrator:
+    """
+    Production-grade orchestrator with strict filtering and nested storage.
+    """
+
     def __init__(self, config_path: str):
         self.config_path = Path(config_path)
         self.config = self._load_config()
@@ -86,10 +113,13 @@ class Orchestrator:
     def _run_domain_pipeline(self, domain: str) -> dict:
         job_id = f"{self.job_id}_{domain}"
         self.queue.create_job(job_id, domain, {**self.config, "domain": domain})
+        self.queue.update_job(job_id, status="running")
         
         intent_result = self._run_intent_analysis(domain)
+        self.queue.update_job(job_id, progress=10, agent_state={"intent_analyzer": "completed"})
         
         plan = self._run_planner(intent_result)
+        self.queue.update_job(job_id, progress=15, agent_state={"planner": "completed"})
         
         sources = []
         if plan.get("run_discovery", True):
@@ -104,35 +134,43 @@ class Orchestrator:
         raw_data = self._run_scraper(sources, domain, plan)
         if not raw_data:
             raise RuntimeError(f"No data scraped for domain: {domain}")
+        self.queue.update_job(job_id, progress=40, agent_state={"scraper": "completed"})
         
         clean_data = self._run_cleaner(raw_data)
         if not clean_data:
             raise RuntimeError(f"No clean data for domain: {domain}")
+        self.queue.update_job(job_id, progress=50, agent_state={"cleaner": "completed"})
         
         rewritten_data = self._run_rewriter(clean_data, intent_result)
+        self.queue.update_job(job_id, progress=60, agent_state={"rewriter": "completed"})
         
         classified_data = self._run_classifier(rewritten_data, intent_result)
-        validated = self._run_validator(classified_data, domain, plan["target_size"])
-        packager_result = self._run_packager(validated, domain, job_id, intent_result)
+        self.queue.update_job(job_id, progress=70, agent_state={"classifier": "completed"})
         
-        output_path = packager_result.get("output_path", "")
-        records_count = packager_result.get("records", len(classified_data))
+        validated = self._run_validator(classified_data, domain, plan["target_size"])
+        self.queue.update_job(job_id, progress=80, agent_state={"validator": "completed"})
+        
+        filtered = self._run_content_filter(validated["records"], intent_result)
+        self.queue.update_job(job_id, progress=90, agent_state={"content_filter": "completed"})
+        
+        storage_result = self._run_storage(filtered, domain, job_id, intent_result)
         
         self.queue.update_job(
             job_id,
             status="done",
             progress=100,
-            result_path=output_path,
+            result_path=storage_result.get("output_path", ""),
             quality_score=validated["score"]
         )
         
         return {
             "domain": domain,
             "intent": intent_result,
-            "records": records_count,
+            "records": storage_result.get("records", len(filtered)),
             "quality_score": validated["score"],
-            "output_path": output_path,
-            "sources": len(sources)
+            "output_path": storage_result.get("output_path", ""),
+            "sources": len(sources),
+            "filter_stats": storage_result.get("filter_stats", {})
         }
 
     def _run_intent_analysis(self, domain: str) -> dict:
@@ -149,27 +187,27 @@ class Orchestrator:
     def _run_planner(self, intent_result: dict) -> dict:
         agent = PlannerAgent(
             name="planner",
-            domain=intent_result.get("refined_domain", intent_result.get("primary_domain")),
+            domain=intent_result.get("refined_domain", intent_result.get("primary_domain", "general")) or "general",
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
         return agent.run(
-            intent_result.get("refined_intent", intent_result.get("primary_domain")),
+            intent_result.get("intent", intent_result.get("primary_domain", "general")),
             self.config
         )
 
     def _run_discovery(self, intent_result: dict, count_needed: int) -> list:
         agent = DiscoveryAgent(
             name="discovery",
-            domain=intent_result.get("refined_domain", intent_result.get("primary_domain")),
+            domain=intent_result.get("refined_domain", intent_result.get("primary_domain", "general")) or "general",
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        search_term = intent_result.get("search_terms", [intent_result.get("primary_domain")])[0]
+        search_term = intent_result.get("search_terms", [intent_result.get("primary_domain", domain)])[0]
         return agent.run(search_term, count_needed)
 
     def _run_scraper(self, sources: list, domain: str, plan: dict) -> list:
@@ -199,24 +237,24 @@ class Orchestrator:
     def _run_rewriter(self, clean_data: list, intent_result: dict) -> list:
         agent = RewriterAgent(
             name="rewriter",
-            domain=intent_result.get("primary_domain", ""),
+            domain=intent_result.get("primary_domain", "") or "",
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(clean_data, intent_result.get("primary_domain", ""))
+        return agent.run(clean_data, intent_result.get("primary_domain", "") or "")
 
     def _run_classifier(self, clean_data: list, intent_result: dict) -> list:
         agent = ClassifierAgent(
             name="classifier",
-            domain=intent_result.get("primary_domain", ""),
+            domain=intent_result.get("primary_domain", "") or "",
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(clean_data, intent_result.get("primary_domain", ""))
+        return agent.run(clean_data, intent_result.get("primary_domain", "") or "")
 
     def _run_validator(self, classified_data: list, domain: str, target_size: int) -> dict:
         agent = ValidatorAgent(
@@ -229,9 +267,17 @@ class Orchestrator:
         )
         return agent.run(classified_data, domain, target_size)
 
-    def _run_packager(self, validated: dict, domain: str, job_id: str, intent_result: dict) -> dict:
-        agent = PackagerAgent(
-            name="packager",
+    def _run_content_filter(self, records: list, intent_result: dict) -> list:
+        filter_agent = ContentFilterAgent(min_quality_score=70)
+        allowed, rejected = filter_agent.filter_batch(records)
+        
+        filter_stats = filter_agent.get_stats()
+        
+        return allowed
+
+    def _run_storage(self, records: list, domain: str, job_id: str, intent_result: dict) -> dict:
+        agent = StorageAgent(
+            name="storage",
             domain=domain,
             job_id=job_id,
             memory=self.memory,
@@ -239,20 +285,36 @@ class Orchestrator:
             bus=self.bus
         )
         config_with_intent = {**self.config, "intent": intent_result}
-        return agent.run(validated, config_with_intent, job_id, domain)
+        return agent.store(records, config_with_intent, domain, job_id)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CODOZ Orchestrator v2.0")
+    parser = argparse.ArgumentParser(description="CODOZ Orchestrator v3.0 - Production Pipeline")
     parser.add_argument("--config", required=True, help="Path to config")
     args = parser.parse_args()
     
     try:
         orchestrator = Orchestrator(args.config)
-        orchestrator.run()
+        results = orchestrator.run()
+        
+        print("\n" + "="*50)
+        print("CODOZ Pipeline Complete")
+        print("="*50)
+        
+        for domain, result in results.items():
+            if "error" in result:
+                print(f"  {domain}: ERROR - {result['error']}")
+            else:
+                print(f"  {domain}:")
+                print(f"    - Records: {result.get('records', 0)}")
+                print(f"    - Quality: {result.get('quality_score', 0)}")
+                print(f"    - Output: {result.get('output_path', 'N/A')}")
+        
         sys.exit(0)
     except Exception as e:
         print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
         sys.exit(1)
 
 
