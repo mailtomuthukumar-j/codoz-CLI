@@ -119,14 +119,14 @@ async function installCommand(rootDir) {
       validate: (input) => (input >= 10 && input <= 10000) || 'Must be 10-10000'
     },
     {
-      type: 'checkbox',
-      name: 'formats',
-      message: '  Select output formats (press SPACE to toggle, ENTER to confirm):',
-      choices: [
-        { name: '[ ] JSON  - Full nested structure for ML models', value: 'json', checked: false },
-        { name: '[ ] JSONL - One record per line for streaming', value: 'jsonl', checked: false },
-        { name: '[ ] CSV   - Tabular format for analysis tools', value: 'csv', checked: false }
-      ]
+      type: 'list',
+      name: 'formatChoice',
+      message: '  Select output format:\n    1) JSON  - Full nested structure for ML models\n    2) JSONL - One record per line for streaming\n    3) CSV   - Tabular format for analysis tools\n    4) ALL   - Generate all formats',
+      choices: ['1', '2', '3', '4'],
+      filter: (input) => {
+        const map = { '1': ['json'], '2': ['jsonl'], '3': ['csv'], '4': ['json', 'jsonl', 'csv'] };
+        return map[input] || ['json'];
+      }
     }
   ]);
 
@@ -140,14 +140,10 @@ async function installCommand(rootDir) {
     process.exit(1);
   }
 
-  const selectedFormats = answers.formats;
+  const selectedFormats = answers.formatChoice;
   
-  console.log('');
-  logInfo(`Debug: formats captured = ${JSON.stringify(selectedFormats)}`);
-  console.log('');
-  
-  if (selectedFormats.length === 0) {
-    logError('No format selected. Please press SPACE on each format you want, then ENTER.');
+  if (!selectedFormats || selectedFormats.length === 0) {
+    logError('Invalid selection');
     process.exit(1);
   }
 
