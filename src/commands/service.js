@@ -2,92 +2,52 @@ import inquirer from 'inquirer';
 import chalk from 'chalk';
 import ora from 'ora';
 import { readFileSync, existsSync, readdirSync, writeFileSync } from 'fs';
-import { join, resolve, isAbsolute } from 'path';
+import { join, resolve } from 'path';
 import { spawn, execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 
-const BANNER = `
-╔═══════════════════════════════════════════════════════════╗
-║                                                           ║
-║   ██████╗ ██████╗ ███████╗██╗██████╗ ██╗ █████╗ ███╗   ██╗ ║
-║   ██╔══██╗██╔══██╗██╔════╝██║██╔══██╗██║██╔══██╗████╗  ██║ ║
-║   ██████╔╝██████╔╝███████╗██║██║  ██║██║███████║██╔██╗ ██║ ║
-║   ██╔══██╗██╔══██╗╚════██║██║██║  ██║██║██╔══██║██║╚██╗██║ ║
-║   ██████╔╝██████╔╝███████║██║██████╔╝██║██║  ██║██║ ╚████║ ║
-║   ╚═════╝ ╚═════╝ ╚══════╝╚═╝╚═════╝ ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝ ║
-║                                                           ║
-║   AGENT v1.0.0 — Autonomous Dataset Generation           ║
-║                                                           ║
-╚═══════════════════════════════════════════════════════════╝
+const LOGO = `
+    ╔═══════════════════════════════════════╗
+    ║                                       ║
+    ║   ██████╗ ██████╗ ███████╗███╗   ███╗║
+    ║   ██╔══██╗██╔══██╗██╔════╝████╗ ████║
+    ║   ██████╔╝██████╔╝███████╗██╔████╔██║
+    ║   ██╔══██╗██╔══██╗╚════██║██║╚██╔╝██║
+    ║   ██████╔╝██████╔╝███████║██║ ╚═╝ ██║
+    ║   ╚═════╝ ╚═════╝ ╚══════╝╚═╝     ╚═╝
+    ║                                       ║
+    ║   AI Dataset Generation CLI           ║
+    ║                                       ║
+    ╚═══════════════════════════════════════╝
 `;
 
-/**
- * Get Python executable command for current platform
- * @returns {string} 'py' on Windows, 'python3' on Unix
- */
+const STAGES = [
+  { name: 'Discovering sources', icon: '🔍' },
+  { name: 'Scraping content', icon: '🌐' },
+  { name: 'Cleaning data', icon: '✨' },
+  { name: 'Classifying records', icon: '🏷️' },
+  { name: 'Validating quality', icon: '✓' },
+  { name: 'Packaging output', icon: '📦' }
+];
+
 function getPythonCommand() {
-  if (process.platform === 'win32') {
-    return 'py';
-  }
-  return 'python3';
+  return process.platform === 'win32' ? 'py' : 'python3';
 }
 
-/**
- * Resolve path to absolute, handling spaces and special characters
- * @param {string} rootDir - Root directory
- * @param {...string} paths - Path segments to join
- * @returns {string} Absolute path
- */
 function resolvePath(rootDir, ...paths) {
-  const joined = join(rootDir, ...paths);
-  return resolve(joined);
+  return resolve(join(rootDir, ...paths));
 }
 
-/**
- * Safe spawn wrapper that handles paths with spaces correctly
- * 
- * IMPORTANT: Do NOT use shell: true when paths contain spaces!
- * Node.js will handle argument quoting automatically when using array syntax.
- * 
- * @param {string} command - Python command
- * @param {string[]} args - Arguments array
- * @param {object} options - Spawn options
- * @returns {ChildProcess} Child process instance
- */
-function safeSpawn(command, args, options = {}) {
-  const safeOptions = {
-    cwd: options.cwd || process.cwd(),
-    env: { ...process.env },
-    stdio: options.stdio || ['inherit', 'pipe', 'pipe']
-  };
-
-  console.log(chalk.gray(`[DEBUG] Command: ${command}`));
-  console.log(chalk.gray(`[DEBUG] Args: ${JSON.stringify(args)}`));
-  console.log(chalk.gray(`[DEBUG] CWD: ${safeOptions.cwd}`));
-
-  return spawn(command, args, safeOptions);
-}
-
-/**
- * Run Python script safely without shell injection risks
- * 
- * @param {string} scriptPath - Absolute path to Python script
- * @param {string[]} scriptArgs - Arguments for the script
- * @param {string} cwd - Working directory
- * @returns {Promise<{code: number, stdout: string, stderr: string}>}
- */
-function runPythonScript(scriptPath, scriptArgs = [], cwd = process.cwd()) {
+function runPythonScript(scriptPath, scriptArgs, cwd, logFn) {
   return new Promise((resolve, reject) => {
     const pythonCmd = getPythonCommand();
-    
-    // Build argument array - each path as separate element
     const args = [scriptPath, ...scriptArgs];
-    
-    console.log(chalk.gray(`[DEBUG] Python: ${pythonCmd}`));
-    console.log(chalk.gray(`[DEBUG] Script: ${scriptPath}`));
-    console.log(chalk.gray(`[DEBUG] Full args: ${args.join(' ')}`));
 
-    const child = safeSpawn(pythonCmd, args, { cwd });
+    logFn('debug', `Python: ${pythonCmd}`);
+    logFn('debug', `Script: ${scriptPath}`);
+    logFn('debug', `Args: ${args.join(' ')}`);
+
+    const child = spawn(pythonCmd, args, { cwd, env: { ...process.env } });
 
     let stdout = '';
     let stderr = '';
@@ -95,50 +55,39 @@ function runPythonScript(scriptPath, scriptArgs = [], cwd = process.cwd()) {
     child.stdout.on('data', (data) => {
       const text = data.toString();
       stdout += text;
-      process.stdout.write(text);
+      logFn('debug', text);
     });
 
     child.stderr.on('data', (data) => {
       const text = data.toString();
       stderr += text;
-      process.stderr.write(chalk.red(text));
+      logFn('debug', `[ERR] ${text}`);
     });
 
     child.on('close', (code) => {
-      console.log(chalk.gray(`[DEBUG] Process exited with code: ${code}`));
+      logFn('debug', `Exit: ${code}`);
       resolve({ code, stdout, stderr });
     });
 
     child.on('error', (err) => {
-      console.error(chalk.red(`[ERROR] Failed to start Python: ${err.message}`));
       reject(err);
     });
   });
 }
 
-/**
- * Run Python script synchronously (for quick commands like status check)
- * Uses execSync with proper escaping
- */
-function runPythonSync(scriptPath, scriptArgs = [], cwd = process.cwd()) {
+function runPythonSync(scriptPath, scriptArgs, cwd, logFn) {
   const pythonCmd = getPythonCommand();
-  
-  // Verify script exists
+
   if (!existsSync(scriptPath)) {
-    throw new Error(`Python script not found: ${scriptPath}`);
+    throw new Error(`Script not found: ${scriptPath}`);
   }
 
-  console.log(chalk.gray(`[DEBUG] Sync Python: ${pythonCmd} "${scriptPath}" ${scriptArgs.join(' ')}`));
+  logFn('debug', `Sync: ${pythonCmd} "${scriptPath}" ${scriptArgs.join(' ')}`);
 
   try {
     const result = execSync(
       [pythonCmd, `"${scriptPath}"`, ...scriptArgs].join(' '),
-      {
-        encoding: 'utf-8',
-        cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 30000
-      }
+      { encoding: 'utf-8', cwd, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000 }
     );
     return { code: 0, stdout: result, stderr: '' };
   } catch (error) {
@@ -152,86 +101,97 @@ function runPythonSync(scriptPath, scriptArgs = [], cwd = process.cwd()) {
 
 function getUserDataDir() {
   const home = process.env.HOME || process.env.USERPROFILE || '.';
-  const appData = process.env.APPDATA || process.env.HOME || '';
-  if (process.platform === 'win32' && appData) {
-    return join(appData, 'codoz-agent');
-  }
-  return join(home, '.codoz-agent');
+  const appData = process.env.APPDATA || '';
+  return join(process.platform === 'win32' && appData ? appData : home, '.codoz-agent');
 }
 
 function getOutputDir(rootDir) {
   return join(getUserDataDir(), 'output');
 }
 
-async function installCommand(rootDir) {
-  console.log(chalk.cyan(BANNER));
+function printLogo() {
+  console.log(chalk.cyan(LOGO));
+}
 
-  // Resolve rootDir to absolute path
-  const absoluteRootDir = resolvePath(rootDir);
-  console.log(chalk.gray(`[DEBUG] Root directory: ${absoluteRootDir}`));
+function printSuccess(domain, size, outputDir, logFn) {
+  console.log(chalk.green(`
+    ╔═══════════════════════════════════════════════════════╗
+    ║                                                       ║
+    ║   ✓ Successfully generated ${String(size).padEnd(5)} records     ║
+    ║                                                       ║
+    ║   Domain: ${domain.padEnd(43)}║
+    ║                                                       ║
+    ║   📦 Output: ${outputDir.split(/[/\\]/).slice(-2).join('/').padEnd(41)}║
+    ║                                                       ║
+    ║   Run:   codoz service list                           ║
+    ║                                                       ║
+    ╚═══════════════════════════════════════════════════════╝
+  `));
+}
+
+function printError(message, logFn) {
+  console.log(chalk.red(`
+    ╔═══════════════════════════════════════════════════════╗
+    ║                                                       ║
+    ║   ✖ Generation failed                                 ║
+    ║                                                       ║
+    ║   ${message.substring(0, 50).padEnd(51)}║
+    ║                                                       ║
+    ╚═══════════════════════════════════════════════════════╝
+  `));
+}
+
+function printProgress(stageIndex, progress, logFn) {
+  if (stageIndex < STAGES.length) {
+    const stage = STAGES[stageIndex];
+    const bar = '█'.repeat(Math.floor(progress / 5)) + '░'.repeat(20 - Math.floor(progress / 5));
+    logFn('info', `\r    ${stage.icon} ${stage.name} [${bar}] ${progress}%`);
+  }
+}
+
+async function installCommand(rootDir, logFn = console.log) {
+  printLogo();
+  
+  logFn('debug', `Root: ${resolvePath(rootDir)}`);
 
   const answers = await inquirer.prompt([
     {
       type: 'input',
       name: 'domainsInput',
-      message: 'Enter domain(s) — comma-separated for multi-domain:',
+      message: '  📚 Enter domain(s) — comma-separated:',
       default: 'python, javascript',
-      validate: (input) => {
-        if (!input || input.trim().length === 0) {
-          return 'Please enter at least one domain';
-        }
-        return true;
-      }
+      validate: (input) => input && input.trim().length > 0 || 'Required'
     },
     {
       type: 'list',
       name: 'format',
-      message: 'Select output format:',
-      choices: ['JSON', 'CSV', 'TXT', 'ALL'],
+      message: '  📄 Select output format:',
+      choices: [
+        { name: 'JSON (Recommended for AI/ML)', value: 'JSON' },
+        { name: 'CSV (Spreadsheet compatible)', value: 'CSV' },
+        { name: 'TXT (Plain text)', value: 'TXT' },
+        { name: 'ALL (JSON + CSV + TXT)', value: 'ALL' }
+      ],
       default: 'JSON'
     },
     {
       type: 'number',
       name: 'size',
-      message: 'Dataset size per domain:',
+      message: '  📊 Dataset size per domain:',
       default: 500,
-      validate: (input) => {
-        if (input < 10 || input > 10000) {
-          return 'Size must be between 10 and 10000';
-        }
-        return true;
-      }
-    },
-    {
-      type: 'confirm',
-      name: 'includeSources',
-      message: 'Include sources in dataset?',
-      default: true
+      validate: (input) => (input >= 10 && input <= 10000) || 'Must be 10-10000'
     },
     {
       type: 'confirm',
       name: 'vectorStore',
-      message: 'Ingest into vector store (ChromaDB)?',
+      message: '  💾 Ingest into ChromaDB vector store?',
       default: false
     },
     {
       type: 'confirm',
       name: 'parallel',
-      message: 'Run jobs in parallel?',
+      message: '  ⚡ Enable parallel processing?',
       default: true
-    },
-    {
-      type: 'number',
-      name: 'maxParallelJobs',
-      message: 'Max parallel jobs:',
-      default: 3,
-      when: (answers) => answers.parallel === true,
-      validate: (input) => {
-        if (input < 1 || input > 10) {
-          return 'Max parallel jobs must be between 1 and 10';
-        }
-        return true;
-      }
     }
   ]);
 
@@ -241,321 +201,269 @@ async function installCommand(rootDir) {
     .filter(d => d.length > 0);
 
   if (domains.length === 0) {
-    console.log(chalk.red('No valid domains entered. Exiting.'));
+    printError('No valid domains provided');
     process.exit(1);
   }
 
   const config = {
-    domains: domains,
+    domains,
     format: answers.format,
     size: answers.size,
-    includeSources: answers.includeSources,
+    includeSources: true,
     vectorStore: answers.vectorStore,
     parallel: answers.parallel,
-    maxParallelJobs: answers.parallel ? (answers.maxParallelJobs || 3) : 1,
+    maxParallelJobs: answers.parallel ? 3 : 1,
     jobId: uuidv4(),
     createdAt: new Date().toISOString()
   };
 
-  console.log(chalk.cyan(`\n[CONFIG] Domains: ${config.domains.join(', ')}`));
-  console.log(chalk.cyan(`[CONFIG] Format: ${config.format}`));
-  console.log(chalk.cyan(`[CONFIG] Size: ${config.size} records per domain\n`));
+  console.log(chalk.cyan('\n  Configuration saved'));
+  logFn('debug', `Config: ${JSON.stringify(config, null, 2)}`);
 
   const configDir = process.cwd();
   const configPath = resolvePath(configDir, 'config.json');
-
-  if (existsSync(configPath)) {
-    const { overwrite } = await inquirer.prompt([
-      {
-        type: 'confirm',
-        name: 'overwrite',
-        message: 'config.json already exists. Overwrite?',
-        default: false
-      }
-    ]);
-    if (!overwrite) {
-      console.log(chalk.yellow('Installation cancelled.'));
-      return;
-    }
-  }
-
   writeFileSync(configPath, JSON.stringify(config, null, 2));
-  console.log(chalk.green(`[CONFIG] Saved to ${configPath}`));
 
-  const domainCount = config.domains.length;
-  console.log(chalk.green(`
-╔══════════════════════════════════╗
-║   CODOZ AGENT — INITIALIZING     ║
-║   Jobs: ${domainCount} domain${domainCount > 1 ? 's' : ''} · ${config.size} each     ║
-╚══════════════════════════════════╝
-  `));
+  console.log(chalk.cyan('\n  🚀 Generating dataset...\n'));
 
-  const spinner = ora({
-    text: chalk.cyan('Starting pipeline...'),
-    spinner: 'dots'
-  }).start();
+  const orchestratorPath = resolvePath(rootDir, 'core', 'orchestrator.py');
 
-  // Resolve orchestrator path to absolute
-  const orchestratorPath = resolvePath(absoluteRootDir, 'core', 'orchestrator.py');
-  
   if (!existsSync(orchestratorPath)) {
-    spinner.fail();
-    console.log(chalk.red(`[ERROR] orchestrator.py not found at: ${orchestratorPath}`));
-    console.log(chalk.yellow('[TIP] Make sure you are in the correct directory.'));
+    printError(`orchestrator.py not found at ${orchestratorPath}`);
     process.exit(1);
   }
+
+  const spinner = ora({
+    text: '  Initializing pipeline...',
+    spinner: 'dots'
+  }).start();
 
   try {
     const result = await runPythonScript(
       orchestratorPath,
       ['--config', configPath],
-      configDir
+      configDir,
+      logFn
     );
 
     spinner.stop();
-    const outputDir = getOutputDir(absoluteRootDir);
 
     if (result.code === 0) {
-      console.log(chalk.green(`
-╔═══════════════════════════════════════════════════════════╗
-║                    PIPELINE COMPLETE                       ║
-╠═══════════════════════════════════════════════════════════╣
-║   Job ID: ${config.jobId}
-║   Domains: ${config.domains.join(', ')}
-║   Records: ${config.size} per domain
-║   Output: ${outputDir}
-╚═══════════════════════════════════════════════════════════╝
-      `));
-      
-      console.log(chalk.cyan('View datasets: ') + chalk.white('codoz service list'));
-      console.log(chalk.cyan('Check status: ') + chalk.white(`codoz service status ${config.jobId.substring(0, 8)}`));
+      const outputDir = getOutputDir(rootDir);
+      printSuccess(domains[0], answers.size, outputDir, logFn);
     } else {
-      console.log(chalk.red(`
-╔═══════════════════════════════════════════════════════════╗
-║                    PIPELINE FAILED                         ║
-╠═══════════════════════════════════════════════════════════╣
-║   Exit code: ${result.code}
-╚═══════════════════════════════════════════════════════════╝
-      `));
+      const errorMatch = result.stderr.match(/Error:?\s*(.+)/i);
+      const errorMsg = errorMatch ? errorMatch[1] : 'Check logs for details';
+      printError(errorMsg, logFn);
     }
 
     process.exit(result.code);
 
   } catch (error) {
     spinner.fail();
-    console.log(chalk.red(`[ERROR] ${error.message}`));
-    console.log(chalk.yellow('[TIP] Make sure Python is installed and in PATH.'));
+    printError(error.message, logFn);
     process.exit(1);
   }
 }
 
-async function listCommand(rootDir) {
+async function listCommand(rootDir, logFn = console.log) {
   const outputDir = getOutputDir(rootDir);
-  
-  console.log(chalk.cyan('\n  CODOZ AGENT — Generated Datasets\n'));
-  
+
+  console.log(chalk.cyan('\n  📦 CODOZ Datasets\n'));
+
   if (!existsSync(outputDir)) {
-    console.log(chalk.yellow('  No datasets found. Run "codoz service install" first.'));
-    console.log('');
+    console.log(chalk.yellow('  No datasets generated yet.'));
+    console.log(chalk.gray('  Run: codoz service install\n'));
     return;
   }
-  
-  const subdirs = readdirSync(outputDir).filter(item => {
-    return existsSync(join(outputDir, item, 'metadata.json'));
-  });
-  
+
+  const subdirs = readdirSync(outputDir).filter(item =>
+    existsSync(join(outputDir, item, 'metadata.json'))
+  );
+
   if (subdirs.length === 0) {
     console.log(chalk.yellow('  No datasets found.'));
-    console.log('');
     return;
   }
-  
-  console.log('  ' + '─'.repeat(90));
+
+  console.log('  ' + '─'.repeat(70));
   console.log(
-    '  ' + 
-    'Job ID'.padEnd(12) + 
-    'Domain'.padEnd(15) + 
-    'Records'.padEnd(10) + 
-    'Format'.padEnd(10) + 
-    'Quality'.padEnd(12) + 
-    'Date'
+    '  ' +
+    chalk.bold('Domain').padEnd(18) +
+    chalk.bold('Records').padEnd(12) +
+    chalk.bold('Quality').padEnd(12) +
+    chalk.bold('Date')
   );
-  console.log('  ' + '─'.repeat(90));
-  
+  console.log('  ' + '─'.repeat(70));
+
   for (const dir of subdirs) {
     try {
-      const metadataPath = join(outputDir, dir, 'metadata.json');
-      const metadata = JSON.parse(readFileSync(metadataPath, 'utf-8'));
-      
-      const jobId = metadata.job_id ? metadata.job_id.substring(0, 8) : 'N/A';
-      const domain = (metadata.domain || 'N/A').padEnd(15);
-      const records = String(metadata.total_records || 0).padEnd(10);
-      const format = (metadata.format || 'N/A').padEnd(10);
-      const quality = `${metadata.overall_score || 0}/100`.padEnd(12);
-      const date = metadata.generated_at ? 
-        new Date(metadata.generated_at).toLocaleDateString() : 'N/A';
-      
-      console.log(
-        '  ' + 
-        chalk.white(jobId) + 
-        chalk.cyan(domain) + 
-        chalk.white(records) + 
-        chalk.yellow(format) + 
-        chalk.green(quality) + 
-        chalk.gray(date)
+      const metadata = JSON.parse(
+        readFileSync(join(outputDir, dir, 'metadata.json'), 'utf-8')
       );
+
+      const domain = chalk.cyan(metadata.domain.padEnd(18));
+      const records = String(metadata.total_records || 0).padEnd(12);
+      const quality = metadata.overall_score
+        ? `${metadata.overall_score}/100`.padEnd(12)
+        : 'N/A'.padEnd(12);
+      const date = metadata.generated_at
+        ? new Date(metadata.generated_at).toLocaleDateString()
+        : 'N/A';
+
+      console.log(`  ${domain}${records}${chalk.green(quality)}${chalk.gray(date)}`);
     } catch (e) {
-      console.log(chalk.gray(`  Skipping ${dir}: ${e.message}`));
+      continue;
     }
   }
-  
-  console.log('  ' + '─'.repeat(90));
+
+  console.log('  ' + '─'.repeat(70));
   console.log(`  ${subdirs.length} dataset(s) found\n`);
 }
 
-async function statusCommand(jobId, rootDir) {
-  const spinner = ora({
-    text: chalk.cyan(`Checking status for ${jobId}...`),
-    spinner: 'dots'
-  }).start();
+async function statusCommand(jobId, rootDir, logFn = console.log) {
+  console.log(chalk.cyan(`\n  Checking job status...\n`));
 
   const absoluteRootDir = resolvePath(rootDir);
   const jobQueuePath = resolvePath(absoluteRootDir, 'core', 'job_queue.py');
 
   if (!existsSync(jobQueuePath)) {
-    spinner.stop();
-    console.log(chalk.red(`[ERROR] job_queue.py not found at: ${jobQueuePath}`));
+    console.log(chalk.red('  ✖ Job queue not available\n'));
     return;
   }
 
   try {
-    // Use runPythonSync for quick status checks
     const result = runPythonSync(
       jobQueuePath,
       ['status', jobId],
-      absoluteRootDir
+      absoluteRootDir,
+      logFn
     );
 
-    spinner.stop();
-
-    if (result.code !== 0) {
-      console.log(chalk.red(`\n[ERROR] Job ${jobId} not found or database error\n`));
+    if (result.code !== 0 || !result.stdout.trim()) {
+      console.log(chalk.yellow(`  ✖ Job '${jobId}' not found\n`));
       return;
     }
 
     const job = JSON.parse(result.stdout);
-    
-    console.log(chalk.cyan('\n  Job Status\n'));
+
+    const statusIcon = {
+      'pending': '⏳',
+      'running': '⚙️',
+      'done': '✓',
+      'failed': '✖'
+    }[job.status] || '?';
+
+    const statusColor = {
+      'pending': chalk.gray,
+      'running': chalk.yellow,
+      'done': chalk.green,
+      'failed': chalk.red
+    }[job.status] || chalk.white;
+
     console.log('  ' + '─'.repeat(50));
-    console.log(`  Job ID:     ${chalk.white(job.job_id)}`);
-    console.log(`  Domain:     ${chalk.cyan(job.domain)}`);
-    console.log(`  Status:     ${getStatusColor(job.status)}`);
-    console.log(`  Progress:   ${chalk.green(job.progress + '%')}`);
-    console.log(`  Quality:    ${job.quality_score ? chalk.green(job.quality_score + '/100') : chalk.gray('N/A')}`);
-    
-    if (job.error_msg) {
-      console.log(`  Error:      ${chalk.red(job.error_msg)}`);
+    console.log(`  ${statusIcon} Status:    ${statusColor(job.status)}`);
+    console.log(`    Domain:    ${chalk.cyan(job.domain)}`);
+    console.log(`    Progress: ${chalk.green(job.progress + '%')}`);
+    if (job.quality_score) {
+      console.log(`    Quality:   ${chalk.green(job.quality_score + '/100')}`);
     }
-    
     if (job.result_path) {
-      console.log(`  Output:     ${chalk.green(job.result_path)}`);
+      console.log(`    Output:    ${chalk.gray(job.result_path)}`);
     }
-    
-    console.log('  ' + '─'.repeat(50));
-    console.log('');
-    
+    if (job.error_msg) {
+      console.log(`    Error:     ${chalk.red(job.error_msg)}`);
+    }
+    console.log('  ' + '─'.repeat(50) + '\n');
+
   } catch (error) {
-    spinner.stop();
-    console.log(chalk.red(`\n[ERROR] Job ${jobId} not found or database error\n`));
-    console.log(chalk.gray(`  ${error.message}`));
+    console.log(chalk.red(`  ✖ Error checking status: ${error.message}\n`));
   }
 }
 
-async function replayCommand(jobId, rootDir) {
+async function replayCommand(jobId, rootDir, logFn = console.log) {
+  printLogo();
+  console.log(chalk.cyan(`\n  🔄 Replaying job\n`));
+
   const outputDir = getOutputDir(rootDir);
-  
+
   if (!existsSync(outputDir)) {
-    console.log(chalk.red(`[ERROR] Output directory not found.`));
+    console.log(chalk.red('  ✖ No datasets found\n'));
     return;
   }
-  
-  const subdirs = readdirSync(outputDir).filter(item => {
-    return existsSync(join(outputDir, item, 'config.json'));
-  });
-  
+
+  const subdirs = readdirSync(outputDir).filter(item =>
+    existsSync(join(outputDir, item, 'config.json'))
+  );
+
   let foundConfig = null;
-  let foundDir = null;
-  
+
   for (const dir of subdirs) {
-    const configPath = join(outputDir, dir, 'config.json');
     try {
-      const config = JSON.parse(readFileSync(configPath, 'utf-8'));
+      const config = JSON.parse(
+        readFileSync(join(outputDir, dir, 'config.json'), 'utf-8')
+      );
       if (config.jobId === jobId || dir.includes(jobId)) {
         foundConfig = config;
-        foundDir = dir;
         break;
       }
     } catch (e) {
       continue;
     }
   }
-  
+
   if (!foundConfig) {
-    console.log(chalk.red(`[ERROR] Could not find config for job ${jobId}`));
+    console.log(chalk.red(`  ✖ Could not find job '${jobId}'\n`));
     return;
   }
-  
-  console.log(chalk.cyan(`\n[INFO] Found job: ${foundConfig.domains.join(', ')}`));
-  
+
+  console.log(chalk.cyan(`  Found: ${foundConfig.domains.join(', ')}`));
+
   const { confirm } = await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirm',
-      message: `Replay job ${jobId}?`,
+      message: '  Continue with replay?',
       default: true
     }
   ]);
-  
+
   if (!confirm) {
-    console.log(chalk.yellow('Replay cancelled.'));
+    console.log(chalk.yellow('  Cancelled\n'));
     return;
   }
-  
+
   foundConfig.jobId = uuidv4();
   foundConfig.createdAt = new Date().toISOString();
-  
-  const absoluteRootDir = resolvePath(rootDir);
+
   const configDir = process.cwd();
   const configPath = resolvePath(configDir, 'config.json');
-  
   writeFileSync(configPath, JSON.stringify(foundConfig, null, 2));
-  
-  console.log(chalk.green(`\n[INFO] Replaying job with new ID: ${foundConfig.jobId}\n`));
-  
-  const orchestratorPath = resolvePath(absoluteRootDir, 'core', 'orchestrator.py');
+
+  console.log(chalk.cyan('\n  🚀 Re-generating dataset...\n'));
+
+  const orchestratorPath = resolvePath(rootDir, 'core', 'orchestrator.py');
 
   try {
     const result = await runPythonScript(
       orchestratorPath,
       ['--config', configPath],
-      configDir
+      configDir,
+      logFn
     );
+
+    if (result.code === 0) {
+      printSuccess(foundConfig.domains[0], foundConfig.size, getOutputDir(rootDir), logFn);
+    } else {
+      printError('Replay failed', logFn);
+    }
+
     process.exit(result.code);
+
   } catch (error) {
-    console.log(chalk.red(`[ERROR] ${error.message}`));
+    printError(error.message, logFn);
     process.exit(1);
   }
-}
-
-function getStatusColor(status) {
-  const colors = {
-    'pending': chalk.gray,
-    'running': chalk.yellow,
-    'done': chalk.green,
-    'failed': chalk.red
-  };
-  const colorFn = colors[status] || chalk.white;
-  return colorFn(status);
 }
 
 export { installCommand, listCommand, statusCommand, replayCommand };
