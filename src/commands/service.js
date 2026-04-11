@@ -117,6 +117,16 @@ async function installCommand(rootDir) {
       message: '  Dataset size per domain:',
       default: 500,
       validate: (input) => (input >= 10 && input <= 10000) || 'Must be 10-10000'
+    },
+    {
+      type: 'checkbox',
+      name: 'formats',
+      message: '  Output formats (space to select):',
+      choices: [
+        { name: 'JSON  - Full nested structure for ML models', value: 'json', checked: true },
+        { name: 'JSONL - One record per line for streaming', value: 'jsonl', checked: false },
+        { name: 'CSV   - Tabular format for analysis tools', value: 'csv', checked: false }
+      ]
     }
   ]);
 
@@ -135,7 +145,7 @@ async function installCommand(rootDir) {
   const config = {
     domains,
     size: answers.size,
-    format: 'JSON',
+    formats: answers.formats.length > 0 ? answers.formats : ['json'],
     ...autoConfig,
     jobId: uuidv4(),
     createdAt: new Date().toISOString()

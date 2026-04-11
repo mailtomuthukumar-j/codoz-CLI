@@ -217,9 +217,9 @@ class ContentFilterAgent:
         return ""
 
     def _check_ad_content(self, record: dict) -> str:
-        text = (record.get("content", "") + " " +
-                record.get("explanation", "") + " " +
-                record.get("title", "")).lower()
+        content = record.get("content", record.get("explanation", record.get("text", ""))) or ""
+        title = record.get("title", "") or ""
+        text = (content + " " + title).lower()
 
         for keyword in self.AD_KEYWORDS:
             if keyword in text:
@@ -241,8 +241,8 @@ class ContentFilterAgent:
         return ""
 
     def _check_forum_indicators(self, record: dict) -> str:
-        text = (record.get("content", "") + " " +
-                record.get("explanation", "")).lower()
+        content = record.get("content", record.get("explanation", record.get("text", ""))) or ""
+        text = content.lower()
 
         matches = 0
         for indicator in self.FORUM_INDICATORS:

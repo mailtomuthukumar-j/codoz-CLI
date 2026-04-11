@@ -23,12 +23,17 @@ Training record format:
 
 import json
 import os
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from .base_agent import BaseAgent
 from .training_formatter_agent import TrainingFormatterAgent
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from tools.output_formatter import OutputFormatter, export_dataset
 
 
 class StorageAgent(BaseAgent):
@@ -57,25 +62,54 @@ class StorageAgent(BaseAgent):
         self.emit("agent:started", {"agent": "storage", "domain": domain})
         self.log_step(f"Storing {len(records)} records as ML training data...")
 
+        if records:
+            r = records[0]
+            self.log_step(f"First record keys: {list(r.keys())}")
+            self.log_step(f"Has 'explanation': {'explanation' in r}")
+            self.log_step(f"Has 'content': {'content' in r}")
+            self.log_step(f"Has 'text': {'text' in r}")
+            self.log_step(f"First record explanation[:80]: {str(r.get('explanation', 'MISSING'))[:80]}")
+
         intent = config.get("intent", {})
         primary_domain = intent.get("primary_domain", domain)
         subdomain = intent.get("sub_domain", "general")
         refined_domain = intent.get("refined_domain", f"{primary_domain}_{subdomain}")
+        formats = config.get("formats", ["json"])
+        intent_str = intent.get("intent", refined_domain)
 
-        formatter = TrainingFormatterAgent("formatter", primary_domain, job_id, self.memory, self.registry, self.bus)
-        training_result = formatter.format(records, config, intent)
+        self.base_dir.mkdir(parents=True, exist_ok=True)
 
-        training_records = training_result["training_records"]
-        dataset_id = training_result["dataset_id"]
+        formatter = OutputFormatter(formats[0] if formats else "json")
+        ml_records = formatter.format_records(records, primary_domain, intent_str)
 
-        record_count = len(training_records)
+        export_results = {}
+        for fmt in formats:
+            try:
+                fmt_formatter = OutputFormatter(fmt)
+                output_path = str(self.base_dir / f"{refined_domain}.{fmt}")
+                result = fmt_formatter.save(ml_records, output_path)
+                export_results[fmt] = result
+            except Exception as e:
+                export_results[fmt] = {"error": str(e)}
 
-        if record_count <= self.SMALL_SCALE_THRESHOLD:
-            return self._store_single_file(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
-        elif record_count <= self.MEDIUM_SCALE_THRESHOLD:
-            return self._store_multi_file(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
-        else:
-            return self._store_large_scale(training_records, primary_domain, subdomain, refined_domain, intent, job_id, dataset_id)
+        primary_format = formats[0] if formats else "json"
+        primary_result = export_results.get(primary_format, export_results.get("json", {}))
+
+        self.stats["files_written"] = len(export_results)
+        self.stats["records_stored"] = len(ml_records)
+
+        self.log_step(f"Exported in {len(export_results)} formats: {list(export_results.keys())}")
+
+        return {
+            "output_path": primary_result.get("path", str(self.base_dir / f"{refined_domain}.json")),
+            "records": len(ml_records),
+            "avg_quality": sum(r.get("quality_score", 80) for r in ml_records) / max(len(ml_records), 1),
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "dataset_id": f"DS{datetime.now().strftime('%Y%m%d')}{hashlib.md5(job_id.encode()).hexdigest()[:6].upper()}",
+            "storage_mode": "multi_format",
+            "formats": export_results
+        }
 
     def _store_single_file(self, records: List[dict], primary_domain: str, subdomain: str,
                            refined_domain: str, intent: dict, job_id: str, dataset_id: str) -> dict:
