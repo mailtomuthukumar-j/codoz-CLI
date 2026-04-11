@@ -1,22 +1,41 @@
 """
-Rewriter Agent — Transform raw text into meaningful knowledge.
+Rewriter Agent — Title cleaning, keyword extraction, content structuring.
 
-Converts:
-- Raw scraped text -> structured explanations
-- Fragmented content -> coherent knowledge
-- Keyword dumps -> meaningful descriptions
+Rules:
+1. Title: Remove noise, max 120 chars, meaningful
+2. Keywords: 8-15 meaningful terms, no stopwords
+3. Content: Structured, readable
 """
 
 import re
-from typing import Optional
+from typing import List, Set
 
 from .base_agent import BaseAgent
 
 
 class RewriterAgent(BaseAgent):
     """
-    Rewriter Agent — Content enhancement and knowledge structuring.
+    Rewriter Agent — Content structuring with strict quality rules.
     """
+
+    TITLE_NOISE = [
+        r'^(view|read|learn|click)\s+(more|here)',
+        r'^top\s+\d+',
+        r'^\d+\s+(best|top|ways)',
+        r'^(\||[-=]){3,}$',
+        r'^(share|like|follow|subscribe)',
+        r'^\s*(Sponsored|Ad|Advertisement)\s*$',
+    ]
+
+    STOPWORDS: Set[str] = {
+        'the', 'and', 'is', 'in', 'to', 'of', 'a', 'for', 'on', 'with',
+        'by', 'at', 'from', 'or', 'an', 'as', 'are', 'was', 'be', 'this',
+        'that', 'it', 'not', 'have', 'has', 'had', 'but', 'will', 'can',
+        'your', 'you', 'all', 'may', 'more', 'been', 'than', 'they', 'which',
+        'what', 'when', 'where', 'who', 'how', 'been', 'being', 'being',
+        'each', 'other', 'some', 'such', 'only', 'very', 'just', 'even',
+        'still', 'also', 'now', 'here', 'there', 'then', 'once', 'same'
+    }
 
     def run(self, items: list[dict], domain: str) -> list[dict]:
         return self.rewrite(items, domain)
@@ -27,113 +46,120 @@ class RewriterAgent(BaseAgent):
 
         rewritten = []
         for i, item in enumerate(items):
-            enhanced = self._rewrite_content(item, domain)
+            enhanced = self._rewrite_item(item, domain)
             rewritten.append(enhanced)
 
             if (i + 1) % 200 == 0:
                 self.log_step(f"Rewritten: {i + 1}/{len(items)} records")
 
-        self.log_step(f"Rewriting complete: {len(rewritten)} records processed")
-
-        self.emit("rewriting:completed", {
-            "input": len(items),
-            "output": len(rewritten)
-        })
+        self.log_step(f"Rewriting complete: {len(rewritten)} records")
 
         return rewritten
 
-    def _rewrite_content(self, item: dict, domain: str) -> dict:
+    def _rewrite_item(self, item: dict, domain: str) -> dict:
         text = item.get("text", "")
         
-        title = self._extract_title(text)
-        
-        explanation = self._create_explanation(text, domain)
-        
-        keywords = self._extract_keywords(text)
+        title = self._clean_title(text)
+        keywords = self._extract_keywords(text, domain)
+        content = self._structure_content(text)
         
         item["title"] = title
-        item["explanation"] = explanation
+        item["explanation"] = content
         item["keywords"] = keywords
         
         return item
 
-    def _extract_title(self, text: str) -> str:
-        if not text:
-            return "Untitled Knowledge"
-
-        sentences = re.split(r'[.!?]+', text)
-        first_meaningful = None
-        
-        for sentence in sentences:
-            sentence = sentence.strip()
-            if len(sentence) > 20 and len(sentence.split()) > 4:
-                first_meaningful = sentence
-                break
-
-        if not first_meaningful:
-            first_meaningful = ' '.join(text.split()[:8])
-
-        title = first_meaningful.strip()
-        
-        title = re.sub(r'^["\'(]+|[)"\']+$', '', title)
-        
-        if len(title) > 100:
-            title = title[:97] + "..."
-
-        return title.title()
-
-    def _create_explanation(self, text: str, domain: str) -> str:
+    def _clean_title(self, text: str) -> str:
         sentences = re.split(r'(?<=[.!?])\s+', text.strip())
         
-        sentences = [s.strip() for s in sentences if s.strip() and len(s.strip()) > 10]
-        
-        if not sentences:
-            return text.strip()
+        first_sentence = ""
+        for s in sentences:
+            s = s.strip()
+            if len(s) > 20:
+                first_sentence = s
+                break
 
-        if len(sentences) == 1:
-            return sentences[0]
+        if not first_sentence:
+            words = text.split()[:10]
+            first_sentence = ' '.join(words)
 
-        paragraphs = []
-        current_para = []
-        
-        for sentence in sentences:
-            current_para.append(sentence)
-            if len(' '.join(current_para)) > 300:
-                paragraphs.append(' '.join(current_para))
-                current_para = []
+        title = first_sentence.strip()
 
-        if current_para:
-            paragraphs.append(' '.join(current_para))
+        for pattern in self.TITLE_NOISE:
+            title = re.sub(pattern, '', title, flags=re.IGNORECASE).strip()
 
-        structured_text = '\n\n'.join(paragraphs)
+        title = re.sub(r'^["\'\(\[\s]+|["\'\)\]\s]+$', '', title)
 
-        return structured_text
+        words = title.split()
+        cleaned_words = []
+        prev_word = ""
+        for word in words:
+            if word.lower() != prev_word.lower():
+                cleaned_words.append(word)
+                prev_word = word
+        title = ' '.join(cleaned_words)
 
-    def _extract_keywords(self, text: str) -> list:
+        if len(title) > 120:
+            title = title[:117].rsplit(' ', 1)[0] + "..."
+
+        if title and not title[0].isupper():
+            title = title[0].upper() + title[1:]
+
+        return title if title else "Untitled"
+
+    def _extract_keywords(self, text: str, domain: str) -> List[str]:
         text_lower = text.lower()
         
         words = re.findall(r'\b[a-z]{4,}\b', text_lower)
         
-        stop_words = {
-            'that', 'this', 'with', 'from', 'have', 'been', 'were', 'their',
-            'which', 'will', 'would', 'could', 'should', 'about', 'into',
-            'over', 'these', 'those', 'there', 'where', 'when', 'what',
-            'where', 'which', 'while', 'who', 'whom', 'more', 'than',
-            'then', 'also', 'only', 'such', 'some', 'other', 'into',
-            'most', 'very', 'just', 'even', 'still', 'each', 'many',
-            'much', 'want', 'need', 'make', 'take', 'give', 'know',
-            'find', 'look', 'seem', 'feel', 'become', 'being', 'after',
-            'before', 'between', 'through', 'during', 'without', 'within',
-            'along', 'across', 'behind', 'beyond', 'toward', 'towards'
-        }
-        
         word_freq = {}
         for word in words:
-            if word not in stop_words and len(word) > 3:
+            if word not in self.STOPWORDS and len(word) > 3:
                 word_freq[word] = word_freq.get(word, 0) + 1
-        
+
         sorted_words = sorted(word_freq.items(), key=lambda x: x[1], reverse=True)
         
         top_keywords = [word for word, _ in sorted_words[:15]]
         
-        return top_keywords if top_keywords else ["knowledge"]
+        domain_keywords = self._get_domain_keywords(domain)
+        for kw in domain_keywords:
+            if kw not in top_keywords and len(top_keywords) < 12:
+                top_keywords.append(kw)
+        
+        return top_keywords[:12] if top_keywords else ["knowledge"]
+
+    def _get_domain_keywords(self, domain: str) -> List[str]:
+        domain_keywords = {
+            "medical": ["health", "medical", "treatment", "patient", "disease"],
+            "technology": ["technology", "software", "system", "data", "digital"],
+            "finance": ["financial", "investment", "market", "economy", "business"],
+            "science": ["scientific", "research", "study", "analysis", "experiment"],
+            "education": ["education", "learning", "teaching", "student", "academic"]
+        }
+        return domain_keywords.get(domain.lower(), [])
+
+    def _structure_content(self, text: str) -> str:
+        sentences = re.split(r'(?<=[.!?])\s+', text.strip())
+        sentences = [s.strip() for s in sentences if s.strip() and len(s.strip()) > 10]
+
+        if not sentences:
+            return text.strip()
+
+        paragraphs = []
+        current_para = []
+        current_length = 0
+
+        for sentence in sentences:
+            sentence_length = len(sentence)
+            if current_length + sentence_length > 400 and current_para:
+                paragraphs.append(' '.join(current_para))
+                current_para = [sentence]
+                current_length = sentence_length
+            else:
+                current_para.append(sentence)
+                current_length += sentence_length
+
+        if current_para:
+            paragraphs.append(' '.join(current_para))
+
+        return '\n\n'.join(paragraphs)
