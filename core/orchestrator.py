@@ -108,7 +108,10 @@ class Orchestrator:
         
         classified_data = self._run_classifier(clean_data, domain)
         validated = self._run_validator(classified_data, domain, plan["target_size"])
-        output_path = self._run_packager(validated, domain, job_id)
+        packager_result = self._run_packager(validated, domain, job_id)
+        
+        output_path = packager_result.get("output_path", "")
+        records_count = packager_result.get("records", len(classified_data))
         
         self.queue.update_job(
             job_id,
@@ -120,7 +123,7 @@ class Orchestrator:
         
         return {
             "domain": domain,
-            "records": len(classified_data),
+            "records": records_count,
             "quality_score": validated["score"],
             "output_path": output_path,
             "sources": len(sources)
@@ -188,7 +191,7 @@ class Orchestrator:
         )
         return agent.run(classified_data, domain, target_size)
 
-    def _run_packager(self, validated: dict, domain: str, job_id: str) -> str:
+    def _run_packager(self, validated: dict, domain: str, job_id: str) -> dict:
         agent = PackagerAgent(
             name="packager", domain=domain,
             job_id=job_id,
