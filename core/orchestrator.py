@@ -329,7 +329,7 @@ class Orchestrator:
             registry=self.registry,
             bus=self.bus
         )
-        config_with_intent = {**self.config, "intent": intent_result}
+        config_with_intent = {**self.config, "intent": intent_result, "output_dir": self.config.get("outputDir", str(Path.cwd()))}
         return agent.store(records, config_with_intent, domain, job_id)
 
 

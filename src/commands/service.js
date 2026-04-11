@@ -155,7 +155,8 @@ async function installCommand(rootDir) {
     formats: selectedFormats,
     ...autoConfig,
     jobId: uuidv4(),
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    outputDir: process.cwd()
   };
 
   const configPath = getInternalConfigPath();
@@ -193,14 +194,34 @@ async function installCommand(rootDir) {
       console.log('');
       
       const outputFormats = config.formats;
-      console.log('  Location:');
-      for (const domain of domains) {
-        for (const fmt of outputFormats) {
-          console.log(chalk.gray(`    • dataset/${domain}.${fmt}`));
+      console.log('  Location: ' + chalk.green(process.cwd() + '/dataset/'));
+      
+      const existingFiles = [];
+      const fs = require('fs');
+      const datasetDir = join(process.cwd(), 'dataset');
+      
+      if (fs.existsSync(datasetDir)) {
+        const files = fs.readdirSync(datasetDir);
+        for (const file of files) {
+          const ext = file.split('.').pop();
+          if (outputFormats.includes(ext)) {
+            existingFiles.push(file);
+            console.log(chalk.gray(`    • dataset/${file}`));
+          }
         }
       }
+      
+      if (existingFiles.length === 0) {
+        for (const domain of domains) {
+          for (const fmt of outputFormats) {
+            console.log(chalk.gray(`    • dataset/${domain}.${fmt}`));
+          }
+        }
+      }
+      
       console.log('');
       logInfo(`Selected formats: ${outputFormats.map(f => f.toUpperCase()).join(', ')}`);
+      console.log(`Records: ${result.stdout.match(/Records: (\d+)/)?.[1] || 'N/A'}`);
       console.log('');
     } else {
       console.log('');
