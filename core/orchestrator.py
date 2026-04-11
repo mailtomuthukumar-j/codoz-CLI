@@ -207,7 +207,7 @@ class Orchestrator:
             registry=self.registry,
             bus=self.bus
         )
-        search_term = intent_result.get("search_terms", [intent_result.get("primary_domain", domain)])[0]
+        search_term = intent_result.get("search_terms", [intent_result.get("primary_domain", "general")])[0]
         return agent.run(search_term, count_needed)
 
     def _run_scraper(self, sources: list, domain: str, plan: dict) -> list:

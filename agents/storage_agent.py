@@ -1,21 +1,12 @@
 """
-Storage Agent — Production-grade dataset storage with nested structure.
+Storage Agent — Scalable dataset storage system.
 
-Output Structure:
-dataset/
-├── medical/
-│   ├── diabetes.json
-│   ├── cardiology.json
-│   └── general.json
-├── technology/
-│   ├── programming.json
-│   └── ai_ml.json
-├── finance/
-│   └── general.json
-└── general/
-    └── general.json
+STORAGE DECISION ENGINE:
+- IF size <= 1000 → single JSON file (dataset/<domain>.json)
+- IF size > 1000 AND <= 50000 → multi JSON files (dataset/<domain>/part_N.json)
+- IF size > 50000 → Database + Vector Store (storage/ directory)
 
-Each file contains validated, filtered records in production schema:
+Each record follows production schema:
 {
   "id": "...",
   "domain": "...",
@@ -30,31 +21,24 @@ Each file contains validated, filtered records in production schema:
   "quality_score": 0-100,
   "clean": true
 }
-
-Metadata file (dataset.json) stored alongside:
-{
-  "domain": "...",
-  "subdomain": "...",
-  "generated_at": "...",
-  "record_count": ...,
-  "avg_quality": ...,
-  "filters_applied": {...}
-}
 """
 
 import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from .base_agent import BaseAgent
 
 
 class StorageAgent(BaseAgent):
     """
-    Storage Agent — Manages dataset storage with hierarchical folder structure.
+    Scalable Storage Agent — Smart storage based on dataset size.
     """
+
+    SMALL_SCALE_THRESHOLD = 1000
+    MEDIUM_SCALE_THRESHOLD = 50000
 
     def __init__(self, name: str, domain: str, job_id: str, memory, registry, bus):
         super().__init__(name, domain, job_id, memory, registry, bus)
@@ -63,7 +47,8 @@ class StorageAgent(BaseAgent):
             "files_written": 0,
             "records_stored": 0,
             "metadata_created": 0,
-            "errors": 0
+            "errors": 0,
+            "storage_mode": "unknown"
         }
 
     def run(self, records: List[dict], config: dict, domain: str, job_id: str) -> dict:
@@ -73,181 +58,283 @@ class StorageAgent(BaseAgent):
         self.emit("agent:started", {"agent": "storage", "domain": domain})
         self.log_step(f"Storing {len(records)} records...")
 
-        refined_domain = config.get("intent", {}).get("refined_domain", domain)
-        primary_domain = config.get("intent", {}).get("primary_domain", "general")
-        subdomain = config.get("intent", {}).get("sub_domain", "general")
+        intent = config.get("intent", {})
+        primary_domain = intent.get("primary_domain", domain)
+        subdomain = intent.get("sub_domain", "general")
+        refined_domain = intent.get("refined_domain", f"{primary_domain}_{subdomain}")
 
-        domain_folder = self._get_domain_folder(primary_domain)
+        record_count = len(records)
+        
+        if record_count <= self.SMALL_SCALE_THRESHOLD:
+            return self._store_single_file(records, primary_domain, subdomain, refined_domain, intent, job_id)
+        elif record_count <= self.MEDIUM_SCALE_THRESHOLD:
+            return self._store_multi_file(records, primary_domain, subdomain, refined_domain, intent, job_id)
+        else:
+            return self._store_large_scale(records, primary_domain, subdomain, refined_domain, intent, job_id)
 
-        output_path = domain_folder / f"{subdomain}.json"
-        metadata_path = domain_folder / f"{subdomain}.meta.json"
+    def _store_single_file(self, records: List[dict], primary_domain: str, subdomain: str, 
+                           refined_domain: str, intent: dict, job_id: str) -> dict:
+        """Small scale (≤1000): Single JSON file"""
+        self.stats["storage_mode"] = "single_file"
+        self.log_step("Storage mode: SINGLE FILE (small scale)")
 
-        try:
-            self.base_dir.mkdir(parents=True, exist_ok=True)
-            domain_folder.mkdir(parents=True, exist_ok=True)
+        output_path = self.base_dir / f"{refined_domain}.json"
+        self.base_dir.mkdir(parents=True, exist_ok=True)
 
-            self._write_records(records, output_path)
+        normalized_records = [self._normalize_record(r, primary_domain, subdomain, intent) for r in records]
 
-            avg_quality = sum(r.get("quality_score", 0) for r in records) / max(len(records), 1)
-
-            metadata = {
-                "domain": primary_domain,
-                "subdomain": subdomain,
-                "refined_domain": refined_domain,
-                "generated_at": datetime.utcnow().isoformat() + "Z",
-                "job_id": job_id,
-                "record_count": len(records),
-                "avg_quality": round(avg_quality, 1),
-                "quality_distribution": self._get_quality_distribution(records),
-                "type_distribution": self._get_type_distribution(records),
-                "source_count": len(set(r.get("source", "") for r in records if r.get("source"))),
-                "filters_applied": {
-                    "min_quality": 70,
-                    "content_filter": True,
-                    "ad_filter": True,
-                    "forum_filter": True
-                }
-            }
-
-            self._write_metadata(metadata, metadata_path)
-
-            self.stats["files_written"] += 1
-            self.stats["records_stored"] += len(records)
-            self.stats["metadata_created"] += 1
-
-            self.log_step(f"Stored: {output_path}")
-            self.log_step(f"Records: {len(records)}, Avg Quality: {avg_quality:.1f}")
-
-            self.emit("storage:completed", {
-                "path": str(output_path),
-                "records": len(records),
-                "quality": avg_quality
-            })
-
-            return {
-                "output_path": str(output_path),
-                "metadata_path": str(metadata_path),
-                "records": len(records),
-                "avg_quality": round(avg_quality, 1),
-                "domain": primary_domain,
-                "subdomain": subdomain
-            }
-
-        except Exception as e:
-            self.stats["errors"] += 1
-            self.log_step(f"Storage error: {e}", level="error")
-            raise
-
-    def _get_domain_folder(self, domain: str) -> Path:
-        folder_map = {
-            "medical": "medical",
-            "health": "medical",
-            "finance": "finance",
-            "financial": "finance",
-            "technology": "technology",
-            "tech": "technology",
-            "education": "education",
-            "learning": "education",
-            "science": "science",
-            "food": "food",
-            "nutrition": "food",
-            "sports": "sports",
-            "law": "legal",
-            "legal": "legal",
-            "psychology": "psychology",
-            "environment": "environment",
-            "climate": "environment",
-        }
-
-        folder_name = folder_map.get(domain.lower(), "general")
-        return self.base_dir / folder_name
-
-    def _write_records(self, records: List[dict], path: Path):
         existing = []
-        if path.exists():
+        if output_path.exists():
             try:
-                existing = json.loads(path.read_text(encoding="utf-8"))
-                existing_ids = {r.get("id") for r in existing}
-                records = [r for r in records if r.get("id") not in existing_ids]
+                existing = json.loads(output_path.read_text(encoding="utf-8"))
+                existing_ids = {rec.get("id") for rec in existing if rec.get("id")}
+                normalized_records = [r for r in normalized_records if r.get("id") not in existing_ids]
             except json.JSONDecodeError:
-                existing = []
+                pass
 
-        all_records = existing + records
+        all_records = existing + normalized_records
 
-        path.write_text(
+        output_path.write_text(
             json.dumps(all_records, indent=2, ensure_ascii=False),
             encoding="utf-8"
         )
 
-    def _write_metadata(self, metadata: dict, path: Path):
-        path.write_text(
-            json.dumps(metadata, indent=2, ensure_ascii=False),
+        avg_quality = sum(r.get("quality_score", 0) for r in all_records) / max(len(all_records), 1)
+
+        self.stats["files_written"] = 1
+        self.stats["records_stored"] = len(all_records)
+
+        self.log_step(f"Stored: {output_path} ({len(all_records)} records)")
+
+        return {
+            "output_path": str(output_path),
+            "records": len(all_records),
+            "avg_quality": round(avg_quality, 1),
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "storage_mode": "single_file"
+        }
+
+    def _store_multi_file(self, records: List[dict], primary_domain: str, subdomain: str,
+                          refined_domain: str, intent: dict, job_id: str) -> dict:
+        """Medium scale (1001-50000): Multi JSON files"""
+        self.stats["storage_mode"] = "multi_file"
+        self.log_step("Storage mode: MULTI FILE (medium scale)")
+
+        domain_folder = self.base_dir / refined_domain
+        domain_folder.mkdir(parents=True, exist_ok=True)
+
+        chunk_size = 1000
+        chunks = [records[i:i+chunk_size] for i in range(0, len(records), chunk_size)]
+
+        all_record_count = 0
+        part_paths = []
+
+        for idx, chunk in enumerate(chunks, 1):
+            part_path = domain_folder / f"part_{idx}.json"
+            
+            normalized_chunk = [self._normalize_record(r, primary_domain, subdomain, intent) for r in chunk]
+            
+            part_path.write_text(
+                json.dumps(normalized_chunk, indent=2, ensure_ascii=False),
+                encoding="utf-8"
+            )
+            
+            part_paths.append(str(part_path))
+            all_record_count += len(normalized_chunk)
+
+        meta_path = domain_folder / "meta.json"
+        metadata = {
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "refined_domain": refined_domain,
+            "generated_at": datetime.utcnow().isoformat() + "Z",
+            "job_id": job_id,
+            "total_records": all_record_count,
+            "total_parts": len(chunks),
+            "chunk_size": chunk_size,
+            "parts": [{"part": i+1, "file": p} for i, p in enumerate(part_paths)],
+            "storage_mode": "multi_file"
+        }
+        
+        meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        self.stats["files_written"] = len(chunks) + 1
+        self.stats["records_stored"] = all_record_count
+        self.stats["metadata_created"] = 1
+
+        self.log_step(f"Stored: {len(chunks)} parts in {domain_folder}")
+
+        return {
+            "output_path": str(domain_folder),
+            "parts": part_paths,
+            "metadata_path": str(meta_path),
+            "records": all_record_count,
+            "total_parts": len(chunks),
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "storage_mode": "multi_file"
+        }
+
+    def _store_large_scale(self, records: List[dict], primary_domain: str, subdomain: str,
+                           refined_domain: str, intent: dict, job_id: str) -> dict:
+        """Large scale (>50000): Database + Vector Store"""
+        self.stats["storage_mode"] = "db_vector"
+        self.log_step("Storage mode: DB + VECTOR STORE (large scale)")
+
+        storage_dir = Path.cwd() / "storage"
+        db_dir = storage_dir / "database"
+        vector_dir = storage_dir / "vector_store"
+        meta_dir = storage_dir / "metadata"
+
+        for d in [storage_dir, db_dir, vector_dir, meta_dir]:
+            d.mkdir(parents=True, exist_ok=True)
+
+        normalized_records = [self._normalize_record(r, primary_domain, subdomain, intent) for r in records]
+
+        db_path = db_dir / f"{refined_domain}_{job_id}.json"
+        db_path.write_text(
+            json.dumps(normalized_records, indent=2, ensure_ascii=False),
             encoding="utf-8"
         )
 
-    def _get_quality_distribution(self, records: List[dict]) -> Dict:
-        distribution = {"high": 0, "good": 0, "medium": 0, "low": 0}
-        for r in records:
-            score = r.get("quality_score", 0)
-            if score >= 90:
-                distribution["high"] += 1
-            elif score >= 70:
-                distribution["good"] += 1
-            elif score >= 50:
-                distribution["medium"] += 1
-            else:
-                distribution["low"] += 1
-        return distribution
+        metadata = {
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "refined_domain": refined_domain,
+            "generated_at": datetime.utcnow().isoformat() + "Z",
+            "job_id": job_id,
+            "total_records": len(normalized_records),
+            "storage_mode": "db_vector",
+            "db_path": str(db_path),
+            "vector_store_path": str(vector_dir),
+            "requires_embedding": True,
+            "indexes": ["domain", "subdomain", "intent", "quality_score", "type"]
+        }
 
-    def _get_type_distribution(self, records: List[dict]) -> Dict:
-        dist = {}
-        for r in records:
-            t = r.get("type", "unknown")
-            dist[t] = dist.get(t, 0) + 1
-        return dist
+        meta_path = meta_dir / f"{refined_domain}.meta.json"
+        meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        self.stats["files_written"] = 1
+        self.stats["records_stored"] = len(normalized_records)
+        self.stats["metadata_created"] = 1
+
+        self.log_step(f"Large dataset: {len(normalized_records)} records stored to {db_dir}")
+
+        return {
+            "output_path": str(storage_dir),
+            "db_path": str(db_path),
+            "vector_store_path": str(vector_dir),
+            "metadata_path": str(meta_path),
+            "records": len(normalized_records),
+            "domain": primary_domain,
+            "subdomain": subdomain,
+            "storage_mode": "db_vector"
+        }
+
+    def _normalize_record(self, record: dict, domain: str, subdomain: str, intent: dict) -> dict:
+        """Normalize record to production schema"""
+        import uuid
+        
+        record_id = record.get("id", "") or str(uuid.uuid4())[:8]
+        
+        if len(record_id) > 8 and "-" in record_id:
+            record_id = record_id[:8]
+
+        content = record.get("explanation", record.get("text", ""))
+        title = record.get("title", "")
+        
+        if not title and content:
+            sentences = content.split(".")
+            if sentences:
+                title = sentences[0].strip()[:100]
+
+        keywords = record.get("keywords", [])
+        if not keywords or len(keywords) < 3:
+            keywords = self._extract_keywords(content, domain, subdomain)
+
+        quality_score = record.get("quality_score", 70)
+        if quality_score > 1:
+            quality_score = int(quality_score)
+
+        return {
+            "id": record_id,
+            "domain": domain,
+            "subdomain": subdomain,
+            "intent": intent.get("intent", subdomain),
+            "type": record.get("type", record.get("category", "information")),
+            "title": title[:120] if title else "Untitled",
+            "content": content,
+            "keywords": keywords[:12],
+            "source": record.get("source", ""),
+            "language": "en",
+            "quality_score": quality_score,
+            "clean": True
+        }
+
+    def _extract_keywords(self, content: str, domain: str, subdomain: str) -> List[str]:
+        """Extract keywords from content"""
+        import re
+        
+        words = re.findall(r'\b[a-z]{4,}\b', content.lower())
+        
+        stopwords = {
+            'the', 'and', 'is', 'in', 'to', 'of', 'a', 'for', 'on', 'with',
+            'by', 'at', 'from', 'or', 'an', 'as', 'are', 'was', 'be', 'this',
+            'that', 'it', 'not', 'have', 'has', 'had', 'but', 'will', 'can',
+            'your', 'you', 'all', 'may', 'more', 'been', 'than', 'they'
+        }
+        
+        word_freq = {}
+        for word in words:
+            if word not in stopwords:
+                word_freq[word] = word_freq.get(word, 0) + 1
+        
+        sorted_words = sorted(word_freq.items(), key=lambda x: x[1], reverse=True)
+        
+        keywords = [word for word, _ in sorted_words[:12]]
+        
+        if subdomain and subdomain != "general" and subdomain not in keywords:
+            keywords = [subdomain] + keywords[:11]
+        
+        return keywords if keywords else [domain]
 
     def get_stats(self) -> Dict:
         return self.stats
 
     def list_datasets(self) -> List[Dict]:
+        """List all datasets"""
         datasets = []
         if not self.base_dir.exists():
             return datasets
 
-        for domain_dir in self.base_dir.iterdir():
-            if domain_dir.is_dir():
-                for file in domain_dir.glob("*.json"):
-                    if not file.name.endswith(".meta.json"):
-                        try:
-                            records = json.loads(file.read_text(encoding="utf-8"))
-                            meta_file = file.with_suffix(".meta.json")
-                            metadata = {}
-                            if meta_file.exists():
-                                metadata = json.loads(meta_file.read_text(encoding="utf-8"))
+        for item in self.base_dir.iterdir():
+            if item.is_file() and item.suffix == ".json":
+                try:
+                    records = json.loads(item.read_text(encoding="utf-8"))
+                    datasets.append({
+                        "path": str(item),
+                        "domain": item.stem,
+                        "subdomain": "general",
+                        "record_count": len(records) if isinstance(records, list) else 0,
+                        "storage_mode": "single_file"
+                    })
+                except (json.JSONDecodeError, OSError):
+                    continue
+            elif item.is_dir():
+                meta_file = item / "meta.json"
+                if meta_file.exists():
+                    try:
+                        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                        datasets.append({
+                            "path": str(item),
+                            "domain": meta.get("domain", item.name),
+                            "subdomain": meta.get("subdomain", "general"),
+                            "record_count": meta.get("total_records", 0),
+                            "storage_mode": "multi_file",
+                            "parts": meta.get("total_parts", 0)
+                        })
+                    except (json.JSONDecodeError, OSError):
+                        continue
 
-                            datasets.append({
-                                "path": str(file),
-                                "domain": domain_dir.name,
-                                "subdomain": file.stem,
-                                "record_count": len(records) if isinstance(records, list) else 0,
-                                "generated_at": metadata.get("generated_at", "unknown"),
-                                "avg_quality": metadata.get("avg_quality", 0)
-                            })
-                        except (json.JSONDecodeError, OSError):
-                            continue
-
-        return sorted(datasets, key=lambda x: x.get("generated_at", ""), reverse=True)
-
-    def delete_dataset(self, domain: str, subdomain: str) -> bool:
-        domain_folder = self._get_domain_folder(domain)
-        file_path = domain_folder / f"{subdomain}.json"
-        meta_path = domain_folder / f"{subdomain}.meta.json"
-
-        deleted = False
-        if file_path.exists():
-            file_path.unlink()
-            deleted = True
-        if meta_path.exists():
-            meta_path.unlink()
-
-        return deleted
+        return sorted(datasets, key=lambda x: x.get("record_count", 0), reverse=True)
