@@ -47,6 +47,7 @@ from agents.classifier_agent import ClassifierAgent
 from agents.validator_agent import ValidatorAgent
 from agents.content_filter_agent import ContentFilterAgent
 from agents.quality_scorer_agent import QualityScorerAgent
+from agents.correction_agent import CorrectionAgent
 from agents.storage_agent import StorageAgent
 
 
@@ -154,7 +155,10 @@ class Orchestrator:
         quality_result = self._run_quality_scorer(validated["records"], intent_result)
         self.queue.update_job(job_id, progress=80, agent_state={"quality_scorer": "completed"})
         
-        filtered = self._run_content_filter(quality_result["records"], intent_result)
+        correction_result = self._run_correction(quality_result["records"], intent_result)
+        self.queue.update_job(job_id, progress=85, agent_state={"correction": "completed"})
+        
+        filtered = self._run_content_filter(correction_result, intent_result)
         self.queue.update_job(job_id, progress=90, agent_state={"content_filter": "completed"})
         
         storage_result = self._run_storage(filtered, domain, job_id, intent_result)
@@ -282,6 +286,29 @@ class Orchestrator:
             bus=self.bus
         )
         return agent.score(records, intent_result)
+
+    def _run_correction(self, records: list, intent_result: dict) -> list:
+        agent = CorrectionAgent(
+            name="correction",
+            domain=intent_result.get("primary_domain", ""),
+            job_id=self.job_id,
+            memory=self.memory,
+            registry=self.registry,
+            bus=self.bus
+        )
+        result = agent.correct(records, intent_result.get("intent", intent_result.get("sub_domain", "")))
+
+        corrected = []
+        for i, record in enumerate(records):
+            correction = result["results"][i]
+            record["correction_status"] = correction["status"]
+            record["correction_reason"] = correction["reason"]
+            if correction["fixed_content"]:
+                record["content"] = correction["fixed_content"]
+            if correction["status"] in ["accepted", "rewritten"]:
+                corrected.append(record)
+
+        return corrected
 
     def _run_content_filter(self, records: list, intent_result: dict) -> list:
         filter_agent = ContentFilterAgent(min_quality_score=55)
