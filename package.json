@@ -1,32 +1,51 @@
 {
   "name": "codoz",
-  "version": "2.0.0",
-  "description": "CODOZ AGENT — Autonomous Multi-Agent AI Dataset Generation System",
+  "version": "1.0.0",
+  "description": "CODOZ AGENT — Autonomous Multi-Agent AI Dataset Generation CLI",
   "type": "module",
+  "main": "cli.js",
   "bin": {
     "codoz": "./cli.js"
   },
-  "preferGlobal": false,
   "scripts": {
     "start": "node cli.js",
-    "test": "node cli.js service list",
-    "prepublishOnly": "echo 'Run npm publish to publish this package'"
+    "prepublishOnly": "npm install && npm test"
   },
-  "keywords": ["ai", "dataset", "agent", "multi-agent", "codoz", "generation"],
+  "keywords": [
+    "ai",
+    "dataset",
+    "agent",
+    "cli",
+    "codoz",
+    "generation",
+    "machine-learning"
+  ],
   "author": "CODOZ Team",
   "license": "MIT",
-  "dependencies": {
-    "inquirer": "^9.0.0",
-    "commander": "^11.0.0",
-    "chalk": "^5.0.0",
-    "ora": "^7.0.0",
-    "uuid": "^9.0.0"
+  "homepage": "https://github.com/mailtomuthukumar-j/codoz-CLI#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mailtomuthukumar-j/codoz-CLI.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mailtomuthukumar-j/codoz-CLI/issues"
   },
   "engines": {
     "node": ">=18.0.0"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/mailtomuthukumar-j/codoz-CLI.git"
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "dependencies": {
+    "chalk": "^5.3.0",
+    "commander": "^11.1.0",
+    "inquirer": "^9.2.12",
+    "ora": "^7.0.1",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "eslint": "^8.54.0"
   }
 }
