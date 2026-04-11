@@ -123,7 +123,7 @@ async function installCommand(rootDir) {
       name: 'formats',
       message: '  Output formats (space to select):',
       choices: [
-        { name: 'JSON  - Full nested structure for ML models', value: 'json', checked: true },
+        { name: 'JSON  - Full nested structure for ML models', value: 'json', checked: false },
         { name: 'JSONL - One record per line for streaming', value: 'jsonl', checked: false },
         { name: 'CSV   - Tabular format for analysis tools', value: 'csv', checked: false }
       ]
@@ -140,12 +140,18 @@ async function installCommand(rootDir) {
     process.exit(1);
   }
 
+  const selectedFormats = answers.formats;
+  if (selectedFormats.length === 0) {
+    logError('No format selected. Please select at least one output format.');
+    process.exit(1);
+  }
+
   const autoConfig = getAutoConfig();
 
   const config = {
     domains,
     size: answers.size,
-    formats: answers.formats.length > 0 ? answers.formats : ['json'],
+    formats: selectedFormats,
     ...autoConfig,
     jobId: uuidv4(),
     createdAt: new Date().toISOString()
@@ -193,7 +199,7 @@ async function installCommand(rootDir) {
         }
       }
       console.log('');
-      logInfo(`Output formats: ${outputFormats.join(', ')}`);
+      logInfo(`Selected formats: ${outputFormats.map(f => f.toUpperCase()).join(', ')}`);
       console.log('');
     } else {
       console.log('');
