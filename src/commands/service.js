@@ -121,11 +121,11 @@ async function installCommand(rootDir) {
     {
       type: 'checkbox',
       name: 'formats',
-      message: '  Output formats (space to select):',
+      message: '  Select output formats (press SPACE to toggle, ENTER to confirm):',
       choices: [
-        { name: 'JSON  - Full nested structure for ML models', value: 'json', checked: false },
-        { name: 'JSONL - One record per line for streaming', value: 'jsonl', checked: false },
-        { name: 'CSV   - Tabular format for analysis tools', value: 'csv', checked: false }
+        { name: '[ ] JSON  - Full nested structure for ML models', value: 'json', checked: false },
+        { name: '[ ] JSONL - One record per line for streaming', value: 'jsonl', checked: false },
+        { name: '[ ] CSV   - Tabular format for analysis tools', value: 'csv', checked: false }
       ]
     }
   ]);
@@ -141,8 +141,13 @@ async function installCommand(rootDir) {
   }
 
   const selectedFormats = answers.formats;
+  
+  console.log('');
+  logInfo(`Debug: formats captured = ${JSON.stringify(selectedFormats)}`);
+  console.log('');
+  
   if (selectedFormats.length === 0) {
-    logError('No format selected. Please select at least one output format.');
+    logError('No format selected. Please press SPACE on each format you want, then ENTER.');
     process.exit(1);
   }
 
