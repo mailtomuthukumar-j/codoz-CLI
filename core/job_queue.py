@@ -16,7 +16,13 @@ from typing import Optional, Any
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import traceback
 
-from .user_config import USER_DB_PATH
+try:
+    from .user_config import USER_DB_PATH
+except ImportError:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from core.user_config import USER_DB_PATH
 
 
 class JobQueue:
