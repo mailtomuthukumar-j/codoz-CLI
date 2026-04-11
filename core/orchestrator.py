@@ -1,11 +1,10 @@
 """
-Orchestrator — Minimal pipeline execution for CODOZ.
+Orchestrator — Intent-aware pipeline for CODOZ v2.0
 """
 
 import argparse
 import json
 import sys
-import os
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -16,6 +15,7 @@ from core.agent_memory import AgentMemory
 from core.tool_registry import get_tool_registry
 from core.event_bus import get_event_bus
 
+from agents.intent_analyzer_agent import IntentAnalyzerAgent
 from agents.planner_agent import PlannerAgent
 from agents.discovery_agent import DiscoveryAgent
 from agents.scraper_agent import ScraperAgent
@@ -87,11 +87,13 @@ class Orchestrator:
         job_id = f"{self.job_id}_{domain}"
         self.queue.create_job(job_id, domain, {**self.config, "domain": domain})
         
-        plan = self._run_planner(domain)
+        intent_result = self._run_intent_analysis(domain)
+        
+        plan = self._run_planner(intent_result)
         
         sources = []
         if plan.get("run_discovery", True):
-            sources = self._run_discovery(domain, plan["sources_needed"])
+            sources = self._run_discovery(intent_result, plan["sources_needed"])
         else:
             cached = self.memory.get_sources(domain)[:plan["sources_needed"]]
             sources = [s["url"] for s in cached]
@@ -107,11 +109,11 @@ class Orchestrator:
         if not clean_data:
             raise RuntimeError(f"No clean data for domain: {domain}")
         
-        rewritten_data = self._run_rewriter(clean_data, domain)
+        rewritten_data = self._run_rewriter(clean_data, intent_result)
         
-        classified_data = self._run_classifier(rewritten_data, domain)
+        classified_data = self._run_classifier(rewritten_data, intent_result)
         validated = self._run_validator(classified_data, domain, plan["target_size"])
-        packager_result = self._run_packager(validated, domain, job_id)
+        packager_result = self._run_packager(validated, domain, job_id, intent_result)
         
         output_path = packager_result.get("output_path", "")
         records_count = packager_result.get("records", len(classified_data))
@@ -126,37 +128,56 @@ class Orchestrator:
         
         return {
             "domain": domain,
+            "intent": intent_result,
             "records": records_count,
             "quality_score": validated["score"],
             "output_path": output_path,
             "sources": len(sources)
         }
 
-    def _run_planner(self, domain: str) -> dict:
-        agent = PlannerAgent(
-            name="planner", domain=domain,
+    def _run_intent_analysis(self, domain: str) -> dict:
+        agent = IntentAnalyzerAgent(
+            name="intent_analyzer",
+            domain=domain,
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(domain, self.config)
+        return agent.analyze(domain)
 
-    def _run_discovery(self, domain: str, count_needed: int) -> list:
-        agent = DiscoveryAgent(
-            name="discovery", domain=domain,
+    def _run_planner(self, intent_result: dict) -> dict:
+        agent = PlannerAgent(
+            name="planner",
+            domain=intent_result.get("refined_domain", intent_result.get("primary_domain")),
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(domain, count_needed)
+        return agent.run(
+            intent_result.get("refined_intent", intent_result.get("primary_domain")),
+            self.config
+        )
+
+    def _run_discovery(self, intent_result: dict, count_needed: int) -> list:
+        agent = DiscoveryAgent(
+            name="discovery",
+            domain=intent_result.get("refined_domain", intent_result.get("primary_domain")),
+            job_id=self.job_id,
+            memory=self.memory,
+            registry=self.registry,
+            bus=self.bus
+        )
+        search_term = intent_result.get("search_terms", [intent_result.get("primary_domain")])[0]
+        return agent.run(search_term, count_needed)
 
     def _run_scraper(self, sources: list, domain: str, plan: dict) -> list:
         workers = plan.get("scraper_workers", 4)
         target_size = plan.get("target_size", 500)
         agent = ScraperAgent(
-            name="scraper", domain=domain,
+            name="scraper",
+            domain=domain,
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
@@ -166,7 +187,8 @@ class Orchestrator:
 
     def _run_cleaner(self, raw_data: list) -> list:
         agent = CleanerAgent(
-            name="cleaner", domain="",
+            name="cleaner",
+            domain="",
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
@@ -174,29 +196,32 @@ class Orchestrator:
         )
         return agent.run(raw_data)
 
-    def _run_classifier(self, clean_data: list, domain: str) -> list:
-        agent = ClassifierAgent(
-            name="classifier", domain=domain,
-            job_id=self.job_id,
-            memory=self.memory,
-            registry=self.registry,
-            bus=self.bus
-        )
-        return agent.run(clean_data, domain)
-
-    def _run_rewriter(self, clean_data: list, domain: str) -> list:
+    def _run_rewriter(self, clean_data: list, intent_result: dict) -> list:
         agent = RewriterAgent(
-            name="rewriter", domain=domain,
+            name="rewriter",
+            domain=intent_result.get("primary_domain", ""),
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(clean_data, domain)
+        return agent.run(clean_data, intent_result.get("primary_domain", ""))
+
+    def _run_classifier(self, clean_data: list, intent_result: dict) -> list:
+        agent = ClassifierAgent(
+            name="classifier",
+            domain=intent_result.get("primary_domain", ""),
+            job_id=self.job_id,
+            memory=self.memory,
+            registry=self.registry,
+            bus=self.bus
+        )
+        return agent.run(clean_data, intent_result.get("primary_domain", ""))
 
     def _run_validator(self, classified_data: list, domain: str, target_size: int) -> dict:
         agent = ValidatorAgent(
-            name="validator", domain=domain,
+            name="validator",
+            domain=domain,
             job_id=self.job_id,
             memory=self.memory,
             registry=self.registry,
@@ -204,19 +229,21 @@ class Orchestrator:
         )
         return agent.run(classified_data, domain, target_size)
 
-    def _run_packager(self, validated: dict, domain: str, job_id: str) -> dict:
+    def _run_packager(self, validated: dict, domain: str, job_id: str, intent_result: dict) -> dict:
         agent = PackagerAgent(
-            name="packager", domain=domain,
+            name="packager",
+            domain=domain,
             job_id=job_id,
             memory=self.memory,
             registry=self.registry,
             bus=self.bus
         )
-        return agent.run(validated, self.config, job_id, domain)
+        config_with_intent = {**self.config, "intent": intent_result}
+        return agent.run(validated, config_with_intent, job_id, domain)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CODOZ Orchestrator")
+    parser = argparse.ArgumentParser(description="CODOZ Orchestrator v2.0")
     parser.add_argument("--config", required=True, help="Path to config")
     args = parser.parse_args()
     

@@ -1,15 +1,16 @@
 """
-Packager Agent — AI-ready dataset output with STRICT schema.
+Packager Agent — Intent-aware dataset output.
 
-Output Schema (STRICT):
+Output Schema with Intent:
 {
-  "id": "8-char-uuid",
-  "domain": "string",
-  "type": "category",
-  "title": "max 120 chars, clean",
-  "content": "clean text",
-  "keywords": ["8-15 terms"],
-  "source": "url",
+  "id": "...",
+  "domain": "...",
+  "intent": "...",
+  "type": "...",
+  "title": "...",
+  "content": "...",
+  "keywords": [...],
+  "source": "...",
   "language": "en",
   "quality_score": 0-100,
   "clean": true
@@ -18,8 +19,8 @@ Output Schema (STRICT):
 
 import json
 import uuid
-import sys
 import re
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -27,9 +28,7 @@ from .base_agent import BaseAgent
 
 
 class PackagerAgent(BaseAgent):
-    """
-    Packager Agent — Strict AI-ready dataset packaging.
-    """
+    """Intent-aware dataset packaging."""
 
     STOPWORDS = {
         'the', 'and', 'is', 'in', 'to', 'of', 'a', 'for', 'on', 'with',
@@ -43,12 +42,15 @@ class PackagerAgent(BaseAgent):
     def package(self, validated: dict, config: dict, job_id: str) -> dict:
         records = validated.get("records", [])
         domain = config.get("domain", "unknown")
-
+        intent_data = config.get("intent", {})
+        
+        refined_domain = intent_data.get("refined_domain", domain)
+        
         dataset_dir = Path.cwd() / "dataset"
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
-        structured = self._structure_records(records, domain)
-        output_path = dataset_dir / f"{domain}.json"
+        structured = self._structure_records(records, domain, intent_data)
+        output_path = dataset_dir / f"{refined_domain}.json"
 
         with open(output_path, "w", encoding="utf-8") as f:
             json.dump(structured, f, indent=2, ensure_ascii=False)
@@ -56,28 +58,31 @@ class PackagerAgent(BaseAgent):
         result = {
             "output_path": str(output_path),
             "records": len(structured),
-            "domain": domain,
+            "domain": refined_domain,
             "quality_score": validated.get("score", 0)
         }
 
         self.emit("packager:completed", {
-            "domain": domain,
+            "domain": refined_domain,
+            "intent": intent_data.get("sub_domain", "general"),
             "output": str(output_path),
             "records": len(structured)
         })
 
         return result
 
-    def _structure_records(self, records: list[dict], domain: str) -> list[dict]:
+    def _structure_records(self, records: list, domain: str, intent_data: dict) -> list:
         result = []
-
+        refined_domain = intent_data.get("refined_domain", domain)
+        sub_intent = intent_data.get("sub_domain", "general")
+        
         for r in records:
             title = self._clean_title(r.get("title", r.get("explanation", "").split(".")[0]))
             content = r.get("explanation", r.get("text", ""))
             keywords = r.get("keywords", [])
             
             if not keywords or len(keywords) < 5:
-                keywords = self._extract_keywords(content, domain)
+                keywords = self._extract_keywords(content, refined_domain)
             
             quality_raw = r.get("quality_score", 0.5)
             quality_score = int(quality_raw * 100) if quality_raw <= 1 else int(quality_raw)
@@ -86,7 +91,8 @@ class PackagerAgent(BaseAgent):
 
             record = {
                 "id": self._generate_id(r),
-                "domain": domain,
+                "domain": refined_domain,
+                "intent": sub_intent,
                 "type": category,
                 "title": title,
                 "content": content,
@@ -112,7 +118,6 @@ class PackagerAgent(BaseAgent):
             return "Untitled"
 
         title = re.sub(r'^["\'\(\[\s]+|["\'\)\]\s]+$', '', title.strip())
-
         title = re.sub(r'\s+', ' ', title)
 
         words = title.split()
