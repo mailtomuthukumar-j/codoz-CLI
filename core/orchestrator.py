@@ -178,6 +178,7 @@ class Orchestrator:
             "records": storage_result.get("records", len(filtered)),
             "quality_score": quality_result["avg_quality"],
             "output_path": storage_result.get("output_path", ""),
+            "output_paths": storage_result.get("output_paths", []),
             "sources": len(sources),
             "quality_summary": quality_result["summary"],
             "filter_stats": storage_result.get("filter_stats", {})
@@ -352,7 +353,13 @@ def main():
                 print(f"  {domain}:")
                 print(f"    - Records: {result.get('records', 0)}")
                 print(f"    - Quality: {result.get('quality_score', 0)}")
-                print(f"    - Output: {result.get('output_path', 'N/A')}")
+                paths = result.get('output_paths', [])
+                if paths:
+                    print(f"    - Output ({len(paths)} file(s)):")
+                    for p in paths:
+                        print(f"      • {p}")
+                else:
+                    print(f"    - Output: {result.get('output_path', 'N/A')}")
         
         sys.exit(0)
     except Exception as e:

@@ -129,7 +129,9 @@ class QualityScorerAgent(BaseAgent):
         self.log_step(f"Quality scoring {len(records)} records...")
 
         domain = intent_config.get("primary_domain", "general")
-        intent = intent_config.get("sub_domain", intent_config.get("intent", ""))
+        refined = intent_config.get("refined_domain", "")
+        sub_domain = intent_config.get("sub_domain", "")
+        intent = sub_domain if sub_domain and sub_domain != "general" else (refined if refined else intent_config.get("intent", "general"))
         depth_level = intent_config.get("depth_level", "intermediate")
         user_type = intent_config.get("user_type", "general")
 

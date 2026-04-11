@@ -95,6 +95,8 @@ class StorageAgent(BaseAgent):
         primary_format = formats[0] if formats else "json"
         primary_result = export_results.get(primary_format, export_results.get("json", {}))
 
+        all_paths = [r.get("path", "") for r in export_results.values() if r.get("path")]
+
         self.stats["files_written"] = len(export_results)
         self.stats["records_stored"] = len(ml_records)
 
@@ -102,6 +104,7 @@ class StorageAgent(BaseAgent):
 
         return {
             "output_path": primary_result.get("path", str(self.base_dir / f"{refined_domain}.json")),
+            "output_paths": all_paths,
             "records": len(ml_records),
             "avg_quality": sum(r.get("quality_score", 80) for r in ml_records) / max(len(ml_records), 1),
             "domain": primary_domain,
