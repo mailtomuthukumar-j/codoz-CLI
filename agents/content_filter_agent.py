@@ -63,6 +63,10 @@ class ContentFilterAgent:
         "medication_info",
         "diagnosis_info",
         "prevention_info",
+        "drug_info",
+        "medical_article",
+        "health_info",
+        "disease_info",
     }
 
     REJECTED_TYPES = {
@@ -256,9 +260,8 @@ class ContentFilterAgent:
 
     def _check_quality(self, record: dict) -> str:
         quality_score = record.get("quality_score", 0)
-
         if quality_score > 1:
-            quality_score = quality_score * 100
+            quality_score = quality_score
 
         if quality_score < self.min_quality_score:
             return f"low_quality:{quality_score}"

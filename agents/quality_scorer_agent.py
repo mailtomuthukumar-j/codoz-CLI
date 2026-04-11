@@ -323,6 +323,8 @@ class QualityScorerAgent(BaseAgent):
             "diabetes": {"diabetes", "sugar", "glucose", "insulin", "blood sugar", "diabetic", "pancreas", "a1c", "hypoglycemia"},
             "cardiology": {"heart", "cardiac", "cardiovascular", "blood pressure", "hypertension", "stroke", "cholesterol"},
             "neurology": {"brain", "neural", "cognitive", "mental", "memory", "headache", "neuro"},
+            "health": {"health", "medical", "disease", "treatment", "symptom", "diagnosis", "patient", "doctor", "hospital", "medicine", "therapy", "clinical"},
+            "general_info": {"information", "about", "overview", "guide", "introduction", "basics"},
             "programming": {"programming", "code", "function", "algorithm", "python", "javascript", "software"},
             "ai_ml": {"machine learning", "neural network", "deep learning", "ai", "model", "training", "algorithm"},
         }

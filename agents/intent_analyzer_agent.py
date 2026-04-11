@@ -247,11 +247,16 @@ class IntentAnalyzerAgent(BaseAgent):
         search_terms = self._generate_search_terms(domain, sub_domain, input_lower)
         user_goal = self._infer_goal(input_lower)
 
+        if sub_domain == "general" and domain == "medical":
+            sub_domain = "health"
+        elif sub_domain == "general":
+            sub_domain = "general_info"
+            
         result = {
             "original_input": user_input,
             "primary_domain": domain,
             "sub_domain": sub_domain,
-            "refined_domain": f"{domain}_{sub_domain}" if sub_domain != "general" else domain,
+            "refined_domain": f"{domain}_{sub_domain}",
             "intent": intent,
             "user_goal": user_goal,
             "search_terms": search_terms,
