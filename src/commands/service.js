@@ -1,93 +1,93 @@
 import inquirer from 'inquirer';
 import chalk from 'chalk';
-import ora from 'ora';
-import { readFileSync, existsSync, readdirSync, writeFileSync } from 'fs';
-import { join, resolve } from 'path';
+import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync } from 'fs';
+import { join, resolve, dirname } from 'path';
 import { spawn, execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
+import os from 'os';
 
-const LOGO = `
-    ╔═══════════════════════════════════════╗
-    ║                                       ║
-    ║   ██████╗ ██████╗ ███████╗███╗   ███╗║
-    ║   ██╔══██╗██╔══██╗██╔════╝████╗ ████║
-    ║   ██████╔╝██████╔╝███████╗██╔████╔██║
-    ║   ██╔══██╗██╔══██╗╚════██║██║╚██╔╝██║
-    ║   ██████╔╝██████╔╝███████║██║ ╚═╝ ██║
-    ║   ╚═════╝ ╚═════╝ ╚══════╝╚═╝     ╚═╝
-    ║                                       ║
-    ║   AI Dataset Generation CLI           ║
-    ║                                       ║
-    ╚═══════════════════════════════════════╝
-`;
+const HEADER = `
+  CODOZ CLI v1.0
+  ─────────────────`;
 
-const STAGES = [
-  { name: 'Discovering sources', icon: '🔍' },
-  { name: 'Scraping content', icon: '🌐' },
-  { name: 'Cleaning data', icon: '✨' },
-  { name: 'Classifying records', icon: '🏷️' },
-  { name: 'Validating quality', icon: '✓' },
-  { name: 'Packaging output', icon: '📦' }
-];
+function log(msg, icon = '›') {
+  console.log(`  ${icon} ${msg}`);
+}
+
+function logSuccess(msg) {
+  console.log(chalk.green(`  ✔ ${msg}`));
+}
+
+function logError(msg) {
+  console.log(chalk.red(`  ✖ ${msg}`));
+}
+
+function logInfo(msg) {
+  console.log(chalk.cyan(`  ℹ ${msg}`));
+}
+
+function sanitizeDomain(domain) {
+  return domain.toLowerCase().replace(/[^a-z0-9-_]/g, '-').substring(0, 50);
+}
+
+function getAutoConfig() {
+  const cpuCores = os.cpus().length;
+  return {
+    includeSources: true,
+    vectorStore: false,
+    parallel: cpuCores > 2,
+    maxParallelJobs: Math.max(1, cpuCores - 1)
+  };
+}
 
 function getPythonCommand() {
   return process.platform === 'win32' ? 'py' : 'python3';
 }
 
-function resolvePath(rootDir, ...paths) {
-  return resolve(join(rootDir, ...paths));
+function getDatasetDir() {
+  return join(process.cwd(), 'dataset');
 }
 
-function runPythonScript(scriptPath, scriptArgs, cwd, logFn) {
+function getInternalConfigPath() {
+  return join(process.cwd(), '.codoz-config.json');
+}
+
+function getUserDataDir() {
+  const home = process.env.HOME || process.env.USERPROFILE || '.';
+  const appData = process.env.APPDATA || '';
+  return join(process.platform === 'win32' && appData ? appData : home, '.codoz-agent');
+}
+
+function runPython(scriptPath, args, cwd) {
   return new Promise((resolve, reject) => {
     const pythonCmd = getPythonCommand();
-    const args = [scriptPath, ...scriptArgs];
-
-    logFn('debug', `Python: ${pythonCmd}`);
-    logFn('debug', `Script: ${scriptPath}`);
-    logFn('debug', `Args: ${args.join(' ')}`);
-
-    const child = spawn(pythonCmd, args, { cwd, env: { ...process.env } });
+    const child = spawn(pythonCmd, [scriptPath, ...args], { cwd });
 
     let stdout = '';
     let stderr = '';
 
     child.stdout.on('data', (data) => {
-      const text = data.toString();
-      stdout += text;
-      logFn('debug', text);
+      stdout += data.toString();
     });
 
     child.stderr.on('data', (data) => {
-      const text = data.toString();
-      stderr += text;
-      logFn('debug', `[ERR] ${text}`);
+      stderr += data.toString();
     });
 
     child.on('close', (code) => {
-      logFn('debug', `Exit: ${code}`);
       resolve({ code, stdout, stderr });
     });
 
-    child.on('error', (err) => {
-      reject(err);
-    });
+    child.on('error', reject);
   });
 }
 
-function runPythonSync(scriptPath, scriptArgs, cwd, logFn) {
+function runPythonSync(scriptPath, args, cwd) {
   const pythonCmd = getPythonCommand();
-
-  if (!existsSync(scriptPath)) {
-    throw new Error(`Script not found: ${scriptPath}`);
-  }
-
-  logFn('debug', `Sync: ${pythonCmd} "${scriptPath}" ${scriptArgs.join(' ')}`);
-
   try {
     const result = execSync(
-      [pythonCmd, `"${scriptPath}"`, ...scriptArgs].join(' '),
-      { encoding: 'utf-8', cwd, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000 }
+      `"${pythonCmd}" "${scriptPath}" ${args.join(' ')}`,
+      { encoding: 'utf-8', cwd, timeout: 30000 }
     );
     return { code: 0, stdout: result, stderr: '' };
   } catch (error) {
@@ -99,371 +99,151 @@ function runPythonSync(scriptPath, scriptArgs, cwd, logFn) {
   }
 }
 
-function getUserDataDir() {
-  const home = process.env.HOME || process.env.USERPROFILE || '.';
-  const appData = process.env.APPDATA || '';
-  return join(process.platform === 'win32' && appData ? appData : home, '.codoz-agent');
-}
-
-function getOutputDir(rootDir) {
-  return join(getUserDataDir(), 'output');
-}
-
-function printLogo() {
-  console.log(chalk.cyan(LOGO));
-}
-
-function printSuccess(domain, size, outputDir, logFn) {
-  console.log(chalk.green(`
-    ╔═══════════════════════════════════════════════════════╗
-    ║                                                       ║
-    ║   ✓ Successfully generated ${String(size).padEnd(5)} records     ║
-    ║                                                       ║
-    ║   Domain: ${domain.padEnd(43)}║
-    ║                                                       ║
-    ║   📦 Output: ${outputDir.split(/[/\\]/).slice(-2).join('/').padEnd(41)}║
-    ║                                                       ║
-    ║   Run:   codoz service list                           ║
-    ║                                                       ║
-    ╚═══════════════════════════════════════════════════════╝
-  `));
-}
-
-function printError(message, logFn) {
-  console.log(chalk.red(`
-    ╔═══════════════════════════════════════════════════════╗
-    ║                                                       ║
-    ║   ✖ Generation failed                                 ║
-    ║                                                       ║
-    ║   ${message.substring(0, 50).padEnd(51)}║
-    ║                                                       ║
-    ╚═══════════════════════════════════════════════════════╝
-  `));
-}
-
-function printProgress(stageIndex, progress, logFn) {
-  if (stageIndex < STAGES.length) {
-    const stage = STAGES[stageIndex];
-    const bar = '█'.repeat(Math.floor(progress / 5)) + '░'.repeat(20 - Math.floor(progress / 5));
-    logFn('info', `\r    ${stage.icon} ${stage.name} [${bar}] ${progress}%`);
-  }
-}
-
-async function installCommand(rootDir, logFn = console.log) {
-  printLogo();
-  
-  logFn('debug', `Root: ${resolvePath(rootDir)}`);
+async function installCommand(rootDir) {
+  console.log(chalk.cyan(HEADER));
+  console.log('');
 
   const answers = await inquirer.prompt([
     {
       type: 'input',
-      name: 'domainsInput',
-      message: '  📚 Enter domain(s) — comma-separated:',
+      name: 'domains',
+      message: '  Enter domain(s) — comma-separated:',
       default: 'python, javascript',
       validate: (input) => input && input.trim().length > 0 || 'Required'
     },
     {
-      type: 'list',
-      name: 'format',
-      message: '  📄 Select output format:',
-      choices: [
-        { name: 'JSON (Recommended for AI/ML)', value: 'JSON' },
-        { name: 'CSV (Spreadsheet compatible)', value: 'CSV' },
-        { name: 'TXT (Plain text)', value: 'TXT' },
-        { name: 'ALL (JSON + CSV + TXT)', value: 'ALL' }
-      ],
-      default: 'JSON'
-    },
-    {
       type: 'number',
       name: 'size',
-      message: '  📊 Dataset size per domain:',
+      message: '  Dataset size per domain:',
       default: 500,
       validate: (input) => (input >= 10 && input <= 10000) || 'Must be 10-10000'
-    },
-    {
-      type: 'confirm',
-      name: 'vectorStore',
-      message: '  💾 Ingest into ChromaDB vector store?',
-      default: false
-    },
-    {
-      type: 'confirm',
-      name: 'parallel',
-      message: '  ⚡ Enable parallel processing?',
-      default: true
     }
   ]);
 
-  const domains = answers.domainsInput
+  const domains = answers.domains
     .split(',')
-    .map(d => d.trim().toLowerCase())
+    .map(d => sanitizeDomain(d.trim()))
     .filter(d => d.length > 0);
 
   if (domains.length === 0) {
-    printError('No valid domains provided');
+    logError('No valid domains provided');
     process.exit(1);
   }
 
+  const autoConfig = getAutoConfig();
+
   const config = {
     domains,
-    format: answers.format,
     size: answers.size,
-    includeSources: true,
-    vectorStore: answers.vectorStore,
-    parallel: answers.parallel,
-    maxParallelJobs: answers.parallel ? 3 : 1,
+    format: 'JSON',
+    ...autoConfig,
     jobId: uuidv4(),
     createdAt: new Date().toISOString()
   };
 
-  console.log(chalk.cyan('\n  Configuration saved'));
-  logFn('debug', `Config: ${JSON.stringify(config, null, 2)}`);
-
-  const configDir = process.cwd();
-  const configPath = resolvePath(configDir, 'config.json');
+  const configPath = getInternalConfigPath();
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 
-  console.log(chalk.cyan('\n  🚀 Generating dataset...\n'));
+  const datasetDir = getDatasetDir();
+  if (!existsSync(datasetDir)) {
+    mkdirSync(datasetDir, { recursive: true });
+    logSuccess('Created dataset folder');
+  }
 
-  const orchestratorPath = resolvePath(rootDir, 'core', 'orchestrator.py');
+  console.log('');
+  logSuccess('Configuration saved');
+
+  const orchestratorPath = resolve(rootDir, 'core', 'orchestrator.py');
 
   if (!existsSync(orchestratorPath)) {
-    printError(`orchestrator.py not found at ${orchestratorPath}`);
+    logError(`Backend not found: ${orchestratorPath}`);
     process.exit(1);
   }
 
-  const spinner = ora({
-    text: '  Initializing pipeline...',
-    spinner: 'dots'
-  }).start();
+  console.log('');
+  log('Starting pipeline...', '🚀');
 
   try {
-    const result = await runPythonScript(
+    const result = await runPython(
       orchestratorPath,
       ['--config', configPath],
-      configDir,
-      logFn
+      process.cwd()
     );
-
-    spinner.stop();
 
     if (result.code === 0) {
-      const outputDir = getOutputDir(rootDir);
-      printSuccess(domains[0], answers.size, outputDir, logFn);
-    } else {
-      const errorMatch = result.stderr.match(/Error:?\s*(.+)/i);
-      const errorMsg = errorMatch ? errorMatch[1] : 'Check logs for details';
-      printError(errorMsg, logFn);
-    }
-
-    process.exit(result.code);
-
-  } catch (error) {
-    spinner.fail();
-    printError(error.message, logFn);
-    process.exit(1);
-  }
-}
-
-async function listCommand(rootDir, logFn = console.log) {
-  const outputDir = getOutputDir(rootDir);
-
-  console.log(chalk.cyan('\n  📦 CODOZ Datasets\n'));
-
-  if (!existsSync(outputDir)) {
-    console.log(chalk.yellow('  No datasets generated yet.'));
-    console.log(chalk.gray('  Run: codoz service install\n'));
-    return;
-  }
-
-  const subdirs = readdirSync(outputDir).filter(item =>
-    existsSync(join(outputDir, item, 'metadata.json'))
-  );
-
-  if (subdirs.length === 0) {
-    console.log(chalk.yellow('  No datasets found.'));
-    return;
-  }
-
-  console.log('  ' + '─'.repeat(70));
-  console.log(
-    '  ' +
-    chalk.bold('Domain').padEnd(18) +
-    chalk.bold('Records').padEnd(12) +
-    chalk.bold('Quality').padEnd(12) +
-    chalk.bold('Date')
-  );
-  console.log('  ' + '─'.repeat(70));
-
-  for (const dir of subdirs) {
-    try {
-      const metadata = JSON.parse(
-        readFileSync(join(outputDir, dir, 'metadata.json'), 'utf-8')
-      );
-
-      const domain = chalk.cyan(metadata.domain.padEnd(18));
-      const records = String(metadata.total_records || 0).padEnd(12);
-      const quality = metadata.overall_score
-        ? `${metadata.overall_score}/100`.padEnd(12)
-        : 'N/A'.padEnd(12);
-      const date = metadata.generated_at
-        ? new Date(metadata.generated_at).toLocaleDateString()
-        : 'N/A';
-
-      console.log(`  ${domain}${records}${chalk.green(quality)}${chalk.gray(date)}`);
-    } catch (e) {
-      continue;
-    }
-  }
-
-  console.log('  ' + '─'.repeat(70));
-  console.log(`  ${subdirs.length} dataset(s) found\n`);
-}
-
-async function statusCommand(jobId, rootDir, logFn = console.log) {
-  console.log(chalk.cyan(`\n  Checking job status...\n`));
-
-  const absoluteRootDir = resolvePath(rootDir);
-  const jobQueuePath = resolvePath(absoluteRootDir, 'core', 'job_queue.py');
-
-  if (!existsSync(jobQueuePath)) {
-    console.log(chalk.red('  ✖ Job queue not available\n'));
-    return;
-  }
-
-  try {
-    const result = runPythonSync(
-      jobQueuePath,
-      ['status', jobId],
-      absoluteRootDir,
-      logFn
-    );
-
-    if (result.code !== 0 || !result.stdout.trim()) {
-      console.log(chalk.yellow(`  ✖ Job '${jobId}' not found\n`));
-      return;
-    }
-
-    const job = JSON.parse(result.stdout);
-
-    const statusIcon = {
-      'pending': '⏳',
-      'running': '⚙️',
-      'done': '✓',
-      'failed': '✖'
-    }[job.status] || '?';
-
-    const statusColor = {
-      'pending': chalk.gray,
-      'running': chalk.yellow,
-      'done': chalk.green,
-      'failed': chalk.red
-    }[job.status] || chalk.white;
-
-    console.log('  ' + '─'.repeat(50));
-    console.log(`  ${statusIcon} Status:    ${statusColor(job.status)}`);
-    console.log(`    Domain:    ${chalk.cyan(job.domain)}`);
-    console.log(`    Progress: ${chalk.green(job.progress + '%')}`);
-    if (job.quality_score) {
-      console.log(`    Quality:   ${chalk.green(job.quality_score + '/100')}`);
-    }
-    if (job.result_path) {
-      console.log(`    Output:    ${chalk.gray(job.result_path)}`);
-    }
-    if (job.error_msg) {
-      console.log(`    Error:     ${chalk.red(job.error_msg)}`);
-    }
-    console.log('  ' + '─'.repeat(50) + '\n');
-
-  } catch (error) {
-    console.log(chalk.red(`  ✖ Error checking status: ${error.message}\n`));
-  }
-}
-
-async function replayCommand(jobId, rootDir, logFn = console.log) {
-  printLogo();
-  console.log(chalk.cyan(`\n  🔄 Replaying job\n`));
-
-  const outputDir = getOutputDir(rootDir);
-
-  if (!existsSync(outputDir)) {
-    console.log(chalk.red('  ✖ No datasets found\n'));
-    return;
-  }
-
-  const subdirs = readdirSync(outputDir).filter(item =>
-    existsSync(join(outputDir, item, 'config.json'))
-  );
-
-  let foundConfig = null;
-
-  for (const dir of subdirs) {
-    try {
-      const config = JSON.parse(
-        readFileSync(join(outputDir, dir, 'config.json'), 'utf-8')
-      );
-      if (config.jobId === jobId || dir.includes(jobId)) {
-        foundConfig = config;
-        break;
+      console.log('');
+      logSuccess('Dataset generated successfully');
+      console.log('');
+      console.log('  Location:');
+      for (const domain of domains) {
+        console.log(chalk.gray(`    • dataset/${domain}.json`));
       }
-    } catch (e) {
-      continue;
-    }
-  }
-
-  if (!foundConfig) {
-    console.log(chalk.red(`  ✖ Could not find job '${jobId}'\n`));
-    return;
-  }
-
-  console.log(chalk.cyan(`  Found: ${foundConfig.domains.join(', ')}`));
-
-  const { confirm } = await inquirer.prompt([
-    {
-      type: 'confirm',
-      name: 'confirm',
-      message: '  Continue with replay?',
-      default: true
-    }
-  ]);
-
-  if (!confirm) {
-    console.log(chalk.yellow('  Cancelled\n'));
-    return;
-  }
-
-  foundConfig.jobId = uuidv4();
-  foundConfig.createdAt = new Date().toISOString();
-
-  const configDir = process.cwd();
-  const configPath = resolvePath(configDir, 'config.json');
-  writeFileSync(configPath, JSON.stringify(foundConfig, null, 2));
-
-  console.log(chalk.cyan('\n  🚀 Re-generating dataset...\n'));
-
-  const orchestratorPath = resolvePath(rootDir, 'core', 'orchestrator.py');
-
-  try {
-    const result = await runPythonScript(
-      orchestratorPath,
-      ['--config', configPath],
-      configDir,
-      logFn
-    );
-
-    if (result.code === 0) {
-      printSuccess(foundConfig.domains[0], foundConfig.size, getOutputDir(rootDir), logFn);
+      console.log('');
     } else {
-      printError('Replay failed', logFn);
+      console.log('');
+      logError('Generation failed');
+      if (result.stderr) {
+        const errorLine = result.stderr.split('\n').find(l => l.includes('Error')) || result.stderr.substring(0, 100);
+        console.log(chalk.gray(`    ${errorLine}`));
+      }
+      console.log('');
+      process.exit(1);
     }
-
-    process.exit(result.code);
-
   } catch (error) {
-    printError(error.message, logFn);
+    console.log('');
+    logError(`Error: ${error.message}`);
+    console.log('');
     process.exit(1);
   }
 }
 
-export { installCommand, listCommand, statusCommand, replayCommand };
+async function listCommand(rootDir) {
+  console.log(chalk.cyan(HEADER));
+  console.log('');
+
+  const datasetDir = getDatasetDir();
+
+  if (!existsSync(datasetDir)) {
+    logInfo('No datasets found. Run: codoz service install');
+    console.log('');
+    return;
+  }
+
+  const files = readdirSync(datasetDir)
+    .filter(f => f.endsWith('.json'))
+    .map(f => {
+      const path = join(datasetDir, f);
+      const content = readFileSync(path, 'utf-8');
+      try {
+        const data = JSON.parse(content);
+        return {
+          name: f,
+          count: Array.isArray(data) ? data.length : 0,
+          domain: f.replace('.json', '')
+        };
+      } catch {
+        return { name: f, count: 0, domain: f.replace('.json', '') };
+      }
+    });
+
+  if (files.length === 0) {
+    logInfo('No datasets found');
+    console.log('');
+    return;
+  }
+
+  console.log('  ' + '─'.repeat(40));
+  console.log(`  ${chalk.bold('Dataset').padEnd(25)}${chalk.bold('Records')}`);
+  console.log('  ' + '─'.repeat(40));
+
+  for (const file of files) {
+    console.log(
+      `  ${chalk.cyan(file.domain.padEnd(25))}${file.count}`
+    );
+  }
+
+  console.log('  ' + '─'.repeat(40));
+  console.log(`  ${files.length} dataset(s)\n`);
+}
+
+export { installCommand, listCommand };
